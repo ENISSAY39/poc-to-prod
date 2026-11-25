@@ -31,8 +31,8 @@ Modèles
      one-vs-rest. C choisi dans {0.1, 1, 10} sur le micro-F1 de validation.
      -> docs/adr/0001-modele-classique-tfidf-logreg.md
   2. BERT : fine-tuning de bert-base-uncased, tête multi-label (sigmoïde + BCE),
-     max_length = 64, lr 2e-5, batch 32, 5 epochs maximum, meilleure epoch gardée
-     sur la validation. Entraînement sur GPU (RTX 4060, 8 Go).
+     max_length = 64, lr 2e-5 (encodeur) et 1e-3 (tête), batch 32, 20 epochs maximum,
+     meilleure epoch gardée sur la validation. Entraînement sur GPU (RTX 4060, 8 Go).
      -> docs/adr/0002-modele-bert-fine-tune.md
 
 Évaluation

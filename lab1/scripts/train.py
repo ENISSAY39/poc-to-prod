@@ -1,6 +1,6 @@
 """Entraîne un suggesteur, l'évalue sur le test et le sauvegarde dans artifacts/<model>/.
 
-    python scripts/train.py --model classic
+    python scripts/train.py --model {classic,bert}
 """
 
 from __future__ import annotations
@@ -23,7 +23,9 @@ def _classic():
 
 
 def _bert():
-    raise NotImplementedError("le modèle BERT n'est pas encore implémenté (ticket #2)")
+    from bert import BertSuggester
+
+    return BertSuggester
 
 
 # Nom du modèle -> fonction qui renvoie sa classe. L'import est paresseux : BERT tire torch.
@@ -74,6 +76,9 @@ def main() -> None:
     model.save(output)
     (output / "tags.json").write_text(json.dumps(dataset.vocabulary, indent=2), encoding="utf-8")
     (output / "metrics.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+    # Permet de vérifier que deux modèles ont été évalués sur le même test set.
+    test_ids = sorted(int(i) for i in dataset.test["post_id"])
+    (output / "test_post_ids.json").write_text(json.dumps(test_ids), encoding="utf-8")
 
     for name, value in results.items():
         print(f"  {name}: {value}")
