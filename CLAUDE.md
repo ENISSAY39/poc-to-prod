@@ -16,7 +16,7 @@ Spécification complète : `lab1/task`. EDA : `lab1/eda.ipynb`.
 - **Code** : des scripts dans `lab1/scripts/` (pas de notebook pour la modélisation).
   - `data.py`, `metrics.py` : modules partagés.
   - `classic.py`, `bert.py` : les deux modèles, avec la même interface `fit` / `suggest(titles, k)`.
-  - `python scripts/train.py --model {classic,bert}` : entraînement, évaluation, sauvegarde dans `lab1/artifacts/<model>/` (non versionné).
+  - `python scripts/train.py --model {classic,bert}` : entraînement, évaluation, sauvegarde dans `lab1/artifacts/<model>/` (versionné avec Git LFS : `*.safetensors`, `*.joblib`).
   - `python scripts/predict.py --model {classic,bert} "<titre>"` : suggestion.
 - **Tests** : `pytest` dans `lab1/tests/`, sur `data.py` et `metrics.py`. **Écrits par l'utilisateur** : ne pas les écrire à sa place.
 

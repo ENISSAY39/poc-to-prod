@@ -53,7 +53,7 @@ lab1/
     bert.py       BERT model (same interface: fit / suggest(titles, k))
     train.py      training, test evaluation, saving
     predict.py    tag suggestion for one title
-  artifacts/      trained models (not versioned, created by train.py)
+  artifacts/      trained models (stored with Git LFS, recreated by train.py)
   eda.ipynb       exploratory data analysis
   task            specification
 docs/adr/         decision records for the two models
@@ -92,4 +92,4 @@ python scripts/predict.py --model bert "How to declare a variable in python"
 - `metrics.json`: the test metrics and the selected hyperparameters;
 - `test_post_ids.json`: the test-set posts, to check that both models are evaluated on the same posts.
 
-The trained models are not in the repository (the BERT model is about 420 MB). Run `train.py` to recreate them.
+The trained models are versioned with Git LFS (the BERT model is about 420 MB), so `predict.py` works right after cloning. Install Git LFS before cloning, or run `git lfs pull` afterwards to download them. `train.py` overwrites them when you retrain.

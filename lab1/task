@@ -49,7 +49,7 @@ Livrables (scripts, pas de notebook pour la modélisation)
                  -> entraîne, évalue sur le test, sauvegarde dans artifacts/<model>/
     predict.py   python scripts/predict.py --model {classic,bert} "<titre>"
                  -> recharge artifacts/<model>/ et affiche les 3 tags + scores
-  lab1/artifacts/<model>/   modèle, tags.json, metrics.json (non versionné)
+  lab1/artifacts/<model>/   modèle, tags.json, metrics.json (versionné avec Git LFS)
   lab1/tests/               pytest sur data.py et metrics.py (écrits par l'étudiant,
                             hors du périmètre des tickets)
   lab1/eda.ipynb            EDA (conservée)
