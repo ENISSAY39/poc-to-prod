@@ -2,6 +2,9 @@
 
 Labs for the *poc-to-prod* course, one folder per lab.
 
+- **Student**: GHARBI Yassine
+- **Teacher**: DESCHAMPS Guillaume
+
 ## Lab 1: Stack Overflow tag suggestion
 
 Given the **title** of a Stack Overflow question, the model suggests the **3 most likely tags**, each with a score. The lab compares two NLP models:
