@@ -1,0 +1,387 @@
+title
+return all results from a mysql row seperated by commas matching a value
+identical contact forms behaving differently on different hosting accounts
+Safely rendering user provided django templates
+PHP: Serve pages without .php files in file structure
+Why OpenCV's `cvCreateCameraCapture` and `cvCreateFileCapture` do not work?
+Yui files are too heavy and affect site's performance
+Installing SQL Server and .NET Framework from a visual studio setup project
+Django Nested Relations
+cURL without cURL- problem
+Difference between LPVOID and void*
+Difference between tomcat and resin?
+C++ #define in PHP
+How do I debug a remote application in my eclipse
+Rails custom script/console?
+Asyncore not working properly with Tkinter GUI
+Using jQuery in a GreaseMonkey script for GMail
+The system is out of resources when building Apache FOP
+Is it good practice to delete no longer used objects and variables in JavaScript?
+Jint + XNA (C#)
+"phpmyadmin using mysqli connects, but my php using mysqli errors out"
+WebView not Loading Data?
+Flex: Why does setting scaleX/Y in mxml effect the components size but setting it in actionscript does not?
+Which programming skills do I need to have to write an application in Google Application Engine?
+Trace java application at runtime
+cmd: unexpected error with @pause and path>txt
+Can't add ModelBinder attribute to a property of input model
+Pump Messages During Long Operation
+My application won't launch giving me some random error error when I haven't touched anything
+JPA's context injection
+OOP design question
+problem with moving picturebox
+Understanding controllers in MVC
+Should I start with HTML or XHTML?
+ASP.NET How can i add superscript into a label control?
+Matching usernames in a memberlist using regex
+"How to fix difference in logo position within IE 7 and other browsers (IE8, FF, Chrome)"
+Convert a date DD-MM-YY and HH:MM vars to RFC-822 using PHP
+debugging flash authored content with the flex debugger
+Catch IIS level error to handle in ASP.NET
+Layouts for Facebook applications
+Norwegian characters problem
+"why my code error,I would like to print the parameters of two functions"
+Preserving color when redirecting output from stdout and stderror in C#
+"How can I add extra partial views, depending on a dropdownlist selection, in ASP.NET MVC and jQuery?"
+Scrollbar on demand in CSS (overflow property)
+Daemon writing output to file twice instead of once in C++
+Retrieving and Replacing number in text file
+Best approach for one view to call a tabbed view on iPhone
+Filter based on multiple classes using JQuery
+Catching expected exceptions
+"Given htmlHelper + action name, how to figure out controller name?"
+Parsing HTML into JSON
+Jquery odd/even question with prepend/append
+How to write MySQL REGEXP?
+Flipping UIView inside UIScrollView
+GAE authenticate to a 3rd party site
+nested AlertDialogs in android
+Hiding the fact a class is an Active Record
+Can this loop be optimized?
+Embeddable text are where users can insert the html
+Datatable select with multiple conditions
+How to pass XML document to XMLReader?
+How to change caret style of a fxruby text field?
+Annotation-based and xml-based transaction definitions precedence
+PHP scandir causing extra files
+Accessing samba shares with gio in python
+Explorer Integration in the Context Menu but using the already running instance
+Save Web Images to Sqlite
+Origin of the C# language name
+general UITableView Question (switch Content of a TableView...)
+Reading from an SSL Socket in Twisted
+How can I call a method in a running Perl process from another process?
+What kind of loop is for (;;)?
+Understanding Redirections in ASP.Net MVC
+How to get current row of input control like textbox within html table
+How can I mount a Wicket application at /* in GAE development server?
+Configuration System failed to initialize - Windows Service .NET
+Is there a Server Side Javascript engine for IIS?
+How to style UITextView with a 3D shadowed border?
+using android application framework classes in client-side javascript
+UIImage detecting touch and dragging
+Is this a bug in ASP.NET Model binding?
+Ruby gsub function
+How can i track what the users type without a input field? (jQuery)
+Javascript/Jquery Refresh timer
+c++ what in-memory compression library?
+Experimental CSS and old fashioned browsers
+Find out for how long the script was running for in seconds?
+AS3: removing objects by array item reference
+Can regexes capture a substring without using groups?
+"Entity Framework V1, PredicateBuilder, Linq to Entities failed to resolve method"
+NHibernate mapping - how to achieve this
+How do I open all files of a certain type in Python and process them?
+How to make plugable factory work with lua?
+Creating CFArray from MySQL Result Array
+How to Access AppData in IE Protected Mode (from a Managed BHO)
+Using .NET Entity Framework in Medium Trust Enviroment like Mosso/Rackspace Cloud Hosting
+Using the PHP -W flag in a batch file
+Turning system.drawing.drawing2d.graphics into .avi file?
+C++/SDL 'void*' is not a point-to-object type
+Add New Gist using the Github API
+Is it ok to roll your own localization layer in a .NET application?
+Which is faster/easier to work with in an iPhone app: XML or JSON?
+Sending emails with WAMP
+PHP Switching between two variables equally without using database
+Capistrano is removing the latest deploy
+Expanding mySQL query to include more content
+How to update database by using datagridview (vb.net)
+Binding a combobox's selected item and items list to different properties in wpf
+"has_many build method, Rails"
+Alternative to NetworkStream.Read that indicates remote host has closed the connection?
+"How can I temporary disable ""low battery"" UIAlertView on iPhone?"
+How to parallelize file reading and writing
+Rakefile not getting deployed with capistrano
+Shrink ListBox on item selection
+AS3: reading embedded metadata in flex
+PHP Payment Library
+"Newbie stuck again.. No errors, but my data won't save"
+Can I update the UI from a LINQ binding?
+"Android storing key, decompiling fear"
+"""Nested functions are disabled, use -fnested-functions to re-enable"""
+Sorting NSStrings of Numbers
+How to 'explode' this page output
+Should I instantiate instance variables on declaration or in the constructor?
+Activity will not start after ACTION_SCREEN_ON is received
+Why can't I find '__path__' in django.db.__init__.py?
+How to turn static methods into non-static. Small explanation/examples related to java oop
+Making a window pop in and out of the edge of the screen
+a div above another?
+javascript: can't set oncontextmenu property to pre-defined function
+Magic Exception thrower without declaring throws Exception
+How to revert to content of a Dijit text box when browser back-button is clicked?
+PHP Twitter Search API
+Locale-independent strtod implementation
+Model Object C#
+How to compare two dates(dates only; not time) in cocoa?
+Which programming languages can I use on Android Dalvik?
+How to switch JProfiler launcher in Eclipse integration
+In tsql is an Insert with a Select statement safe in terms of concurrency?
+Show more than one Object in a NSTableView row
+c++ tool for visualising memory alignment?
+string manipulation in Java: replace spaces and commas with one comma
+Pros and Cons of Listener/Observer approaches to notify Model changes
+Combining use of wildcard in methods and in type of receiver in Java
+Telerik GridNumericColumn direction problem
+How to run an ajax call after another ajax call?
+How to pass data using submit() in javascript?
+There's got to be an easier way of dealing with arrays!
+Open text file read comma separated values
+How to fool Zend into thinking the request is dispatched from another directory instead of the default index.php
+buildbot: connect to IRC server using SSL
+What are static variables?
+Jquery. Why this doesn't work?
+jquery / JS allow only numbers & letters in a textfield
+How do I use the guid.comb strategy in a MySql db
+switching between divs with jquery
+Why would index.php only work some of the time?
+Status strip and Time
+C++ (C3867) Passing a member function to a function call
+digital signature - detached Pkcs#7 to XML-DSIG
+How to set project wide #define in C#
+JQuery hover function causes my div to hide
+How can I remove the borders/control box from a WPF Form?
+Does exit; terminate php parsing on current php document or at all?
+Regexp: Trim parts of a string and return what ever is left
+Java Class (PermGen) Memory Leak (Web Applications) - Generic Solution?
+GMap.NET shows no map
+How to prevent XSS with HTML/PHP?
+"rails, `flash[:notice]` in my model?"
+How do I create new directory asp.net in c++ for window form button click
+do all java mvc based frameworks require you to wire up each and every file in a config file?
+URL regex in django with limited set of words
+Is preventing XSS and SQL Injection as easy as does this
+Detect link ID onClick
+How to import data to Core data
+vs2010 express asp.net c#: facebook asp.net application
+Reference function or create a new function that only calls another?
+TSQL in SQL 2005: Query
+"How can one ""scan"" a lambda expression in C#?"
+Getting size of an audio file in ASP.NET
+Consecutive Ajax requests without jQuery/ JS library
+"Core Data ""Upsert"" from SQLite Database"
+Weird CodeIgniter Upload Problem
+"Android Eclipse Plugin ""reset adb"" gives ""Adb connection Error:EOF"" error, not blocking, but what is it?"
+How to get a counter of an UITextView?
+javascript callback function and parameters
+Trouble with jquery lavalamp
+Difference between asp and asp.net
+"CIL, CLS, and CTS in .NET"
+Can I open a socket and pass it to another process in Linux
+C# storing data in data structure
+TextField hiding under keyboard in iphone
+What are the faster Paxos-related algorithms for consensus in distributed systems?
+recalculate element height in jQuery after class change
+Python's mechanize proxy support
+how to print the content of a label or panel in asp.net?
+Recursion in Linked List
+WPF ComboBox DropDown part appears in the wrong place
+sql Merge databases
+Macro resolution address
+How to generate barcode from a string using C#?
+"how to grab a ""random"" set of items from a loop in php"
+custom Back Button image on the Navigation Bar doesn't Work ! [iPhone SDK]
+"Include CSS,javascript file in Yii Framework"
+Echo PHP variable from JavaScript?
+Stored procedure?
+Static method and threads
+loading a Navigation Controller from a button
+c# - Closing browse dialog causes form to close
+how to visualise/debug an imagemap?
+Google App Engine Cron Job Question - Mass updating
+Performance impact of having classes with no styling?
+identifying deleted columns
+Understanding while loop
+SOAP inconsistency? Delphi 2010 (Win32) Server and .NET Client swapping 'out-parameter' and 'result'
+Java Swing: Generating dynamic GUI forms from XML
+how to make my win app in windows taskbar's notification area
+Ruby net-ssh: How to authenticate with pubkey using a gateway
+Dynamic datagrid Httpservice
+Pointers or references for dynamically allocated members that always exist?
+google java api for google search
+Tessellating an arbitrary polygon by tiling triangles
+What are the ways to get a handle on the view amidst recycling?
+Launch a process and get its return code or interrupt it if it lasts too long
+How to store data from session to DB in RoR?
+AjaxControlToolkit HoverMenu issue
+How to print context content in the template?
+JAVA:open file with different credentials
+"In Windows Vista, what IRQL is the thread scheduler run at?"
+Using bitmap fonts in Netbeans
+Server vs. Client side form auto-fill
+how to get scrollTop position of parent window
+creating procedure/tables from java files
+Eclipse not loading android SDK
+Apache Tomcat Not Showing in Eclipse Server Runtime Environments
+How to automatically process contents of <textarea> without user pressing a button?
+"In Java, which is the most recommended class for a dictionary data structure?"
+Working with multidimensional array and objects in php
+"What is ""java web start"" used for?"
+"Using Shockwave Flash object in Win Form, But it is asking for Adobe Flash player Installation"
+php dynamic drop down menue picking values from data-base
+Limiting the Number of Emails Sent By Elmah
+SQL Server 2005 + JavaEE application on one computer in production
+Managing terminal users through System.DirectoryServices
+Validate NT User via SQL CLR
+jQuery Ajax - Status Code 0?
+iPhone CoreData Queries
+".NET: Strongly-typed HTML ""id"" attribute"
+MySQL limit results per category
+How to create invite a friend in ruby on rails?
+WPF: access controls from usercontrol
+ASP.NET Validation server side
+IE6 crashes with this jQuery
+SSRS Report Viewer in MVC app (but web form) gives me the following error
+UIComponent base class not working
+"How do I make WebDev clean up its tooltray ""tracks""?"
+Changing the direction of a ball on collision base on speed
+JQuery newbie - dialog
+Retrieve Facebook Fan Names
+Implementing all portscanning techniques in C# / Creating raw low level packets in C#
+JavaScript dot notation
+64-bit php timestamp issue
+Searching whether data in one table exists in another table using full text search SQL Server 2008
+"How can I remove connections in Visual Studio ""Copy Web Site"" tool?"
+jquery lavalamp focus
+fgets() function in C
+How to move a Shape on Canvas in WPF?
+Newbie: Build error running Struts2 on JBoss from Eclipse
+Why am I getting this ClassCastException?
+How to show value of sqldatasource and value from code to dropdownlist
+Synthesizing an accessor for a member of a struct
+C# ASP.NET 2.0 Metrics Dashboard
+Controls in UpdatePanel losing JQuery Events
+GridView inside Repeater Column Width
+Drawing lines in win32/GDI with a custom pen style?
+program not displaying simple side values for my triangle object properly in nslog
+How to reset pointer of getutent()
+Drupal: How to use Taxonomy to implement my idea
+does spring framework mvc replace struts? or am I confused?
+How can I have multiple forms share a common menu in a Winforms app?
+php date/week problem
+How can I rename files to a unique name that is fool proof in C#?
+Apps won't show in Django admin
+JavaScript Form Submit() Completion
+First time installation / deployment on clients machine
+Custom 404 page sends 200 status code
+PHP checking entries in array for duplicates
+Cloned object should use single file handle or each one has their own?
+OpenGL: Enabling multisampling draws messed up edges for polygons at high zoom levels
+MySql query optimization
+Json and Circular Reference Exception
+CTE SQL query get full paths
+Write back to an XML file
+PHP Transparent Image Layering Problems
+PHP: Using spaces in associative array indices
+Get my Event to show up in the Properties window
+Observing pinch multi-touch gestures in a UITableView
+Finding boost::shared_ptr cyclic references
+How to use Python tkSimpleDialog.askstring
+Is it fine with PHP to assign NULL here?
+Concurrency Error updating a row a second time C#
+Cleaning up after calling GetSystemMenu()
+Guestbook application
+Is Md5 Encryption Symmetric or Asymmetric?
+google app engine jsonpickle
+Alternating Designs For Loop Results
+Lightweight microbenchmark library with graph output (Java)
+How to merge conflicts (file project.pbxproj) in Xcode use svn?
+Get Random number of lines from textfile with group by
+Java Coloring a Table row
+Repairing table in mysql
+how can i separate words stuck together?
+Use Wix installer to add shortcut to subfolder in startmenu programs
+"What design pattern best represents the ""File Owner"" object in the iPhone?"
+Does/can Passenger use clusters like Mongrel?
+How to give style to list item only if item has another <ul> inside otherwise style should not apply?
+Overridable Constant?
+MySQL divide two series by eachother
+Nested Scopes and Lambdas
+How to capture video from webcam(in java)?
+Convert string to symbol-able in ruby
+Flash Lite 3.1 + javascript
+please tell me which one is faster desktop application or web application in .net
+Drop multiple tables with string
+Inherit interfaces which share a method name
+Write to a textfile using Javascript
+SOAP error encoding external reference in PHP
+django form dropdown with all users in it
+Cygwin and Java
+populate drop-down values dynamically using Ajax
+JScrollPanes in JInternalFrames for right to left component orientations - Java bug?
+Delay EasyMock verification
+Dir exists or not on FTP
+Form not working in Internet Explorer
+How to salt and hash a password value using c#?
+Best Practices for Microsoft Message Queue and Resource Release
+Django - selecting distinct values from a ForeignKey
+from html to servlet
+save Load User Control Dynamic to viewstate
+String manipulation in Python
+Qt app text size incorrect under MacOSX
+Why does the browser hang when I register a cleanup handler in mod_perl?
+"C# Microsoft Office Developer help, tutorials, examples"
+Replace array display method?
+Table Structure for Multiple Histrory
+Guava libraries and GWT
+Does directory.exists work for URLs?
+"""Could not load type [Namespace].Global"" causing me grief"
+Extract the return type of a function without calling it (using templates?)
+Meaningful XML from MS Word Plugin
+How to integrate NAnt with Visual Studio?
+Embedding a SWF in PowerPoint with VSTO
+Getting Lavalamp jQuery plugin to work with dropdown menu?
+Using MS Access as a .NET Application Backend
+detect all windows minimized from c# application
+ScriptManager causes server error
+Implementing a WebCam on a WPF App using AForge.Net
+"play video using opengles, android"
+How can I safely port my wordpress blog to localhost?
+"Looking for SVG drawing application, open source based on Java apache batik library"
+show message in crystal report
+Rails Hosting for Non-Profits
+MSI doesn't run from within C#
+.NET file Decryption - Bad Data
+How can I get a Unicode character's code?
+Get Identity Column Value in C# 'Dataset'--Access DataBase
+How to embed a tag using content_tag in RoR?
+Error In C# When I Delete A Row
+How to manipulate parameter according to other parameter in a php function?
+What's better way to build NSPredicate with to-many deep relationships?
+TabBarController isKindOfClass - problem with UINavigationController
+Rails Associations - Callback Sequence/Magic
+not getting multiple values of xml using xsl
+C# Caching use of cache dependency
+iphone code - use a custom table instead of default one
+Piston customize response representation
+Advise on object-oriented design
+PHP/MySQL question [facebook-related]
+using jquery extend to avoid editing jquery standard libraries
+Refresh (F5) not working in jQuery Dialog
+Custom button component protected property
+Web.config Encryption Error
+Fire off JavaScript function when textbox is populated and focus is still set in jQuery?
+Want to convert process into a multi-threaded process
+Date Range Query MySQL
+"Is there an equivalent to the C# ""var"" keyword in C++/CLI?"
