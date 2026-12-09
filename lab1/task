@@ -39,17 +39,23 @@ Modèles
   - Split 80/10/10 par post_id, même graine pour les deux modèles (même test set).
   - Métriques : précision@3, rappel@3, F1 micro et F1 macro.
 
-Livrables (scripts, pas de notebook pour la modélisation)
-  lab1/scripts/
+Livrables (code dans le package tag_suggest/ à la racine du repo, pas de notebook
+pour la modélisation ; voir docs/adr/0006-package-unique-tag-suggest.md)
+  tag_suggest/
     data.py      lecture du CSV, regroupement par post, vocabulaire top-K, split
     metrics.py   précision@k, rappel@k, F1 micro/macro
-    classic.py   modèle classique (fit / suggest(titles, k))
-    bert.py      modèle BERT (même interface)
-    train.py     python scripts/train.py --model {classic,bert}
-                 -> entraîne, évalue sur le test, sauvegarde dans artifacts/<model>/
-    predict.py   python scripts/predict.py --model {classic,bert} "<titre>"
-                 -> recharge artifacts/<model>/ et affiche les 3 tags + scores
+    paths.py     chemins par défaut (CSV, artefacts), relatifs à la racine du repo
+    models/
+      classic.py modèle classique (fit / suggest(titles, k))
+      bert.py    modèle BERT (même interface)
+    cli/
+      train.py   uv run tag-suggest-train --model {classic,bert}
+                 -> entraîne, évalue sur le test, sauvegarde dans lab1/artifacts/<model>/
+      predict.py uv run tag-suggest-predict --model {classic,bert} "<titre>"
+                 -> recharge lab1/artifacts/<model>/ et affiche les 3 tags + scores
+    (api/ et ui/ : prévus par d'autres tickets ; l'interface ne parle à l'API qu'en
+    HTTP, l'API dépend des modèles, jamais l'inverse)
   lab1/artifacts/<model>/   modèle, tags.json, metrics.json (versionné avec Git LFS)
-  lab1/tests/               pytest sur data.py et metrics.py (écrits par l'étudiant,
+  tests/                    pytest sur data.py et metrics.py (écrits par l'étudiant,
                             hors du périmètre des tickets)
   lab1/eda.ipynb            EDA (conservée)

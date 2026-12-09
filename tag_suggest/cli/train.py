@@ -1,6 +1,6 @@
-"""Entraîne un suggesteur, l'évalue sur le test et le sauvegarde dans artifacts/<model>/.
+"""Entraîne un suggesteur, l'évalue sur le test et le sauvegarde dans lab1/artifacts/<model>/.
 
-    python scripts/train.py --model {classic,bert}
+    tag-suggest-train --model {classic,bert}
 """
 
 from __future__ import annotations
@@ -9,33 +9,11 @@ import argparse
 import json
 from pathlib import Path
 
-import data
-import metrics
+from tag_suggest import data, metrics
+from tag_suggest.models import MODEL_NAMES, suggester_class
+from tag_suggest.paths import ARTIFACTS_DIR
 
-ARTIFACTS_DIR = Path(__file__).resolve().parent.parent / "artifacts"
 K = 3
-
-
-def _classic():
-    from classic import ClassicSuggester
-
-    return ClassicSuggester
-
-
-def _bert():
-    from bert import BertSuggester
-
-    return BertSuggester
-
-
-# Nom du modèle -> fonction qui renvoie sa classe. L'import est paresseux : BERT tire torch.
-SUGGESTERS = {"classic": _classic, "bert": _bert}
-MODEL_NAMES = tuple(SUGGESTERS)
-
-
-def suggester_class(name: str):
-    """Renvoie la classe du suggesteur `name`."""
-    return SUGGESTERS[name]()
 
 
 def main() -> None:

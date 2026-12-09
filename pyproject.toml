@@ -25,6 +25,10 @@ dependencies = [
     "huggingface-hub>=2.4",
 ]
 
+[project.scripts]
+tag-suggest-train = "tag_suggest.cli.train:main"
+tag-suggest-predict = "tag_suggest.cli.predict:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8",
@@ -44,6 +48,17 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["tag_suggest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+src = ["."]
+extend-exclude = ["*.ipynb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
 
 # torch : roues CUDA 13.2 sous Windows (RTX 4060), roues CPU sous Linux
 # (image Docker et CI, sans GPU). Les index sont explicites : ils ne servent

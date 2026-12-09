@@ -13,12 +13,13 @@ Spécification complète : `lab1/task`. EDA : `lab1/eda.ipynb`.
   - classique : TF-IDF + régression logistique one-vs-rest (ADR-0001) ;
   - BERT : `bert-base-uncased` fine-tuné (ADR-0002).
 - **Métriques** : précision@3, rappel@3, F1 micro et F1 macro, sur le même test set.
-- **Code** : des scripts dans `lab1/scripts/` (pas de notebook pour la modélisation).
-  - `data.py`, `metrics.py` : modules partagés.
-  - `classic.py`, `bert.py` : les deux modèles, avec la même interface `fit` / `suggest(titles, k)`.
-  - `python scripts/train.py --model {classic,bert}` : entraînement, évaluation, sauvegarde dans `lab1/artifacts/<model>/` (versionné avec Git LFS : `*.safetensors`, `*.joblib`).
-  - `python scripts/predict.py --model {classic,bert} "<titre>"` : suggestion.
-- **Tests** : `pytest` dans `lab1/tests/`, sur `data.py` et `metrics.py`. **Écrits par l'utilisateur** : ne pas les écrire à sa place.
+- **Code** : le package unique `tag_suggest/` à la racine (ADR-0006), pas de notebook pour la modélisation. `lab1/` ne garde que la spécification, l'EDA, le CSV et les artefacts.
+  - `tag_suggest/data.py`, `metrics.py` : modules partagés ; `paths.py` : chemins par défaut, relatifs à la racine du repo.
+  - `tag_suggest/models/classic.py`, `bert.py` : les deux modèles, avec la même interface `fit` / `suggest(titles, k)`.
+  - `tag_suggest/cli/` : `uv run tag-suggest-train --model {classic,bert}` (entraînement, évaluation, sauvegarde dans `lab1/artifacts/<model>/`, versionné avec Git LFS : `*.safetensors`, `*.joblib`) et `uv run tag-suggest-predict --model {classic,bert} "<titre>"` (suggestion). Les commandes se lancent depuis la racine.
+  - Prévus par d'autres tickets : `tag_suggest/api/` et `tag_suggest/ui/`.
+  - **Dépendances** : l'interface (`ui/`) ne parle à l'API qu'en HTTP et n'importe jamais les modèles ; l'API dépend des modèles, jamais l'inverse.
+- **Tests** : `pytest` dans `tests/` à la racine, sur `data.py` et `metrics.py`. **Écrits par l'utilisateur** : ne pas les écrire à sa place. Lint : `uv run ruff check`.
 
 ### Environnement
 

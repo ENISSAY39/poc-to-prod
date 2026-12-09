@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -16,8 +15,8 @@ from transformers import (
     get_linear_schedule_with_warmup,
 )
 
-import metrics
-from metrics import Suggestion
+from tag_suggest import metrics
+from tag_suggest.metrics import Suggestion
 
 PRETRAINED = "bert-base-uncased"
 MAX_LENGTH = 64

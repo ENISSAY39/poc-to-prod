@@ -12,7 +12,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-DEFAULT_CSV = Path(__file__).resolve().parent.parent / "stackoverflow_posts.csv"
+from tag_suggest.paths import DEFAULT_CSV
+
 DEFAULT_VOCABULARY_SIZE = 50
 DEFAULT_SEED = 42
 

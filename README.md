@@ -45,19 +45,26 @@ The full specification is in [`lab1/task`](lab1/task), the model choices in [`do
 ### Layout
 
 ```
+tag_suggest/              the single Python package (ADR-0006)
+  data.py                 CSV loading, grouping by post, top-K tag vocabulary, split
+  metrics.py              precision@k, recall@k, micro and macro F1
+  paths.py                default paths (CSV, artifacts), relative to the repository root
+  models/
+    classic.py            classic model
+    bert.py               BERT model (same interface: fit / suggest(titles, k))
+  cli/
+    train.py              tag-suggest-train: training, test evaluation, saving
+    predict.py            tag-suggest-predict: tag suggestion for one title
 lab1/
-  scripts/
-    data.py       CSV loading, grouping by post, top-K tag vocabulary, split
-    metrics.py    precision@k, recall@k, micro and macro F1
-    classic.py    classic model
-    bert.py       BERT model (same interface: fit / suggest(titles, k))
-    train.py      training, test evaluation, saving
-    predict.py    tag suggestion for one title
-  artifacts/      trained models (stored with Git LFS, recreated by train.py)
-  eda.ipynb       exploratory data analysis
-  task            specification
-docs/adr/         decision records for the two models
+  artifacts/              trained models (stored with Git LFS, recreated by tag-suggest-train)
+  stackoverflow_posts.csv data
+  eda.ipynb               exploratory data analysis
+  task                    specification
+tests/                    pytest tests
+docs/adr/                 decision records
 ```
+
+Dependency rule: the future UI only talks to the future API over HTTP and never imports the models; the API depends on the models, never the other way round.
 
 ### Setup
 
@@ -79,23 +86,23 @@ After changing dependencies in `pyproject.toml`, run `uv lock` and commit `uv.lo
 
 ### Usage
 
-From the `lab1/` folder:
+From the repository root (the commands are installed by `uv sync`; the default paths do not depend on the current folder):
 
 ```bash
 # Train, evaluate on the test set and save to artifacts/<model>/
-python scripts/train.py --model classic     # about 15 s on CPU
-python scripts/train.py --model bert        # about 13 min on an RTX 4060
+uv run tag-suggest-train --model classic     # about 15 s on CPU
+uv run tag-suggest-train --model bert        # about 13 min on an RTX 4060
 
 # Suggest tags for a title
-python scripts/predict.py --model classic "How to declare a variable in python"
-python scripts/predict.py --model bert "How to declare a variable in python"
+uv run tag-suggest-predict --model classic "How to declare a variable in python"
+uv run tag-suggest-predict --model bert "How to declare a variable in python"
 ```
 
-`train.py` writes to `artifacts/<model>/`:
+`tag-suggest-train` writes to `lab1/artifacts/<model>/`:
 
 - the model: `model.joblib` for the classic model, or `save_pretrained` files for BERT;
 - `tags.json`: the tag vocabulary;
 - `metrics.json`: the test metrics and the selected hyperparameters;
 - `test_post_ids.json`: the test-set posts, to check that both models are evaluated on the same posts.
 
-The trained models are versioned with Git LFS (the BERT model is about 420 MB), so `predict.py` works right after cloning. Install Git LFS before cloning, or run `git lfs pull` afterwards to download them. `train.py` overwrites them when you retrain.
+The trained models are versioned with Git LFS (the BERT model is about 420 MB), so `tag-suggest-predict` works right after cloning. Install Git LFS before cloning, or run `git lfs pull` afterwards to download them. `tag-suggest-train` overwrites them when you retrain.

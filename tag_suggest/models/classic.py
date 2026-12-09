@@ -4,6 +4,7 @@ one-vs-rest. Voir docs/adr/0001-modele-classique-tfidf-logreg.md.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -15,8 +16,8 @@ from sklearn.multiclass import OneVsRestClassifier
 from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.preprocessing import MultiLabelBinarizer
 
-import metrics
-from metrics import Suggestion
+from tag_suggest import metrics
+from tag_suggest.metrics import Suggestion
 
 MODEL_FILE = "model.joblib"
 
@@ -102,7 +103,17 @@ class ClassicSuggester:
 
     @classmethod
     def load(cls, directory: str | Path) -> ClassicSuggester:
-        model = joblib.load(Path(directory) / MODEL_FILE)
+        # PROVISOIRE, jusqu'au ticket #6 (format d'artefact, ADR-0007). Les artefacts du
+        # lab 1 pickle la classe sous le nom de module `classic` (l'ancien dossier
+        # lab1/scripts/ était dans sys.path). On expose donc ce module sous ce nom le
+        # temps du chargement. Le #6 ne sauvera plus que le pipeline scikit-learn et
+        # supprimera cet alias.
+        alias_added = sys.modules.setdefault("classic", sys.modules[__name__]) is sys.modules[__name__]
+        try:
+            model = joblib.load(Path(directory) / MODEL_FILE)
+        finally:
+            if alias_added:
+                del sys.modules["classic"]
         if not isinstance(model, cls):
             raise TypeError(f"{directory} ne contient pas un {cls.__name__}")
         return model

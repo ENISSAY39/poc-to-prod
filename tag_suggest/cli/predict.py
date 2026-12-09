@@ -1,13 +1,15 @@
-"""Suggère des tags pour un titre, avec un modèle entraîné par train.py.
+"""Suggère des tags pour un titre, avec un modèle entraîné par tag-suggest-train.
 
-    python scripts/predict.py --model classic "How to declare a variable in python"
+    tag-suggest-predict --model classic "How to declare a variable in python"
 """
 
 from __future__ import annotations
 
 import argparse
 
-from train import ARTIFACTS_DIR, K, MODEL_NAMES, suggester_class
+from tag_suggest.cli.train import K
+from tag_suggest.models import MODEL_NAMES, suggester_class
+from tag_suggest.paths import ARTIFACTS_DIR
 
 
 def main() -> None:
@@ -19,7 +21,7 @@ def main() -> None:
 
     directory = ARTIFACTS_DIR / args.model
     if not directory.exists():
-        parser.error(f"{directory} n'existe pas : lancez d'abord train.py --model {args.model}")
+        parser.error(f"{directory} n'existe pas : lancez d'abord tag-suggest-train --model {args.model}")
 
     model = suggester_class(args.model).load(directory)
     for rank, (tag, score) in enumerate(model.suggest([args.title], args.k)[0], start=1):
