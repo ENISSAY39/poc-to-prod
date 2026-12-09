@@ -16,14 +16,25 @@ Spécification complète : `lab1/task`. EDA : `lab1/eda.ipynb`.
 - **Code** : le package unique `tag_suggest/` à la racine (ADR-0006), pas de notebook pour la modélisation. `lab1/` ne garde que la spécification, l'EDA, le CSV et les artefacts.
   - `tag_suggest/data.py`, `metrics.py` : modules partagés ; `paths.py` : chemins par défaut, relatifs à la racine du repo.
   - `tag_suggest/models/classic.py`, `bert.py` : les deux modèles, avec la même interface `fit` / `suggest(titles, k)`.
+  - `tag_suggest/models/artifact.py` : format d'artefact et chargeur commun `load_artifact(dossier)` (ADR-0007). Un dossier d'artefact contient `manifest.json` (version du format, type, vocabulaire, versions des bibliothèques, date, commit), le modèle (`model.joblib` = pipeline scikit-learn seul, ou fichiers `save_pretrained` pour BERT), `metrics.json` et `test_post_ids.json`. Le chargeur lève `ArtifactError` si l'artefact est incohérent.
+  - `tag_suggest/models/checkpoints.py` : checkpoints d'entraînement BERT (ADR-0008), distincts des artefacts. `fit(..., checkpoint_dir=, resume=)` écrit à chaque epoch `last.pt` (état complet, écriture atomique) et `best.pt` (poids seuls, quand le F1 micro de validation progresse) ; l'artefact final vient de `best.pt`. `tag-suggest-train --model bert --resume [--checkpoints-dir]` (défaut `checkpoints/bert/`, ignoré par Git et Docker) ; une reprise dont la configuration diffère lève `CheckpointError`. Hyperparamètres dans `Hyperparameters` (`pretrained` peut être un dossier local : tests sur un BERT minuscule, `tests/tiny_bert.py`). Pas de checkpoint pour le modèle classique.
   - `tag_suggest/cli/` : `uv run tag-suggest-train --model {classic,bert}` (entraînement, évaluation, sauvegarde dans `lab1/artifacts/<model>/`, versionné avec Git LFS : `*.safetensors`, `*.joblib`) et `uv run tag-suggest-predict --model {classic,bert} "<titre>"` (suggestion). Les commandes se lancent depuis la racine.
-  - Prévus par d'autres tickets : `tag_suggest/api/` et `tag_suggest/ui/`.
+  - `tag_suggest/api/` : API FastAPI (ADR-0011). `app.py` (fabrique `create_app(load_models=...)`, routes, `main` de `uv run tag-suggest-api`), `schemas.py` (types de validation `Title`, `K`, `MinScore`, `ModelName`, partagés avec le batch), `batch.py` (lecture du CSV du batch, sans HTTP), `deps.py` (registre des modèles, `get_registry`, configuration par `TAG_SUGGEST_ARTIFACTS_DIR`, `TAG_SUGGEST_MODEL_REVISION`, `TAG_SUGGEST_BATCH_MAX_BYTES`, `TAG_SUGGEST_BATCH_MAX_ROWS`, `TAG_SUGGEST_CHUNK_SIZE`). Dans le code, le découpage de `suggest()` en paquets s'appelle *chunk*, jamais *batch* (glossaire). Routes montées sous `/api` dans l'application (pas de `root_path`) ; Nginx transmet le chemin intact. Ne pas importer torch au niveau module. Tests : `tests/test_api.py` et `tests/test_api_batch.py` (faux suggesteurs de `tests/fakes.py`, fixtures dans `tests/conftest.py`, injectés via `app.dependency_overrides[get_registry]`), `uv run pytest -m "not integration"` pour exclure le test sur le vrai artefact.
+  - `tag_suggest/ui/` : interface Streamlit, `uv run streamlit run tag_suggest/ui/app.py`. `app.py` (mise en page seule), `client.py` (seul module qui fait des appels HTTP ; adresse de l'API dans `TAG_SUGGEST_API_URL`, `http://localhost:8000` par défaut), `results.py` (logique pure : fusion CSV, tableau des métriques), `sample_titles.csv` (fichier d'exemple statique et versionné, régénéré par `uv run python -m tag_suggest.ui.sample`). Ne jamais importer `tag_suggest.models`, torch ni sklearn. Tests : `tests/test_ui_client.py`, `tests/test_ui_app.py`.
   - **Dépendances** : l'interface (`ui/`) ne parle à l'API qu'en HTTP et n'importe jamais les modèles ; l'API dépend des modèles, jamais l'inverse.
 - **Tests** : `pytest` dans `tests/` à la racine, sur `data.py` et `metrics.py`. **Écrits par l'utilisateur** : ne pas les écrire à sa place. Lint : `uv run ruff check`.
 
 ### Environnement
 
 `.venv/` à la racine (Python 3.12), dépendances dans `pyproject.toml` (verrouillées dans `uv.lock`, installées avec `uv sync`). GPU : RTX 4060, 8 Go (CUDA).
+
+### Image Docker
+
+Une seule image (`Dockerfile`, config dans `docker/` : Nginx sur 7860, FastAPI, Streamlit, supervisord, UID 1000). Build nominal : `docker build -t tag-suggest .` (poids de la révision de `models.lock.json`, qui doit être épinglée). Vérification locale uniquement : `--build-arg ARTIFACTS_SOURCE=local --build-context artifacts=lab1/artifacts`. Test de fumée : `scripts/smoke_test.sh [image]` (bash). Détails dans la section Docker du README.
+
+### CI
+
+`.github/workflows/ci.yml` (ADR-0013) : lint, tests rapides, intégration (`tag-suggest-download --model classic` vers `TAG_SUGGEST_ARTIFACTS_DIR`), build de l'image et fumée, sans LFS ; intégration et image sont sautées avec un `::warning::` tant que `models.lock.json` n'épingle aucune révision. Détails dans la section CI du README.
 
 ## Commits
 

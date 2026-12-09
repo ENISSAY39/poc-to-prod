@@ -30,9 +30,12 @@ RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
 
 
 # --- Poids : ne change que si models.lock.json change ------------------------------------------
-FROM venv AS weights-hub
+# Étape indépendante de `venv` : une mise à jour de uv.lock ne doit pas retélécharger BERT
+# (438 Mo). Le script ne dépend que de huggingface_hub, installé ici avec pip.
+FROM ${PYTHON_IMAGE} AS weights-hub
+RUN pip install --no-cache-dir "huggingface_hub>=2.4"
 COPY models.lock.json docker/download_weights.py /tmp/weights/
-RUN /app/.venv/bin/python /tmp/weights/download_weights.py /tmp/weights/models.lock.json /artifacts \
+RUN python /tmp/weights/download_weights.py /tmp/weights/models.lock.json /artifacts \
     && rm -rf /artifacts/.cache
 
 # Variante réservée à la vérification locale : artefacts du contexte nommé « artifacts ».

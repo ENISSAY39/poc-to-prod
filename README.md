@@ -49,22 +49,39 @@ tag_suggest/              the single Python package (ADR-0006)
   data.py                 CSV loading, grouping by post, top-K tag vocabulary, split
   metrics.py              precision@k, recall@k, micro and macro F1
   paths.py                default paths (CSV, artifacts), relative to the repository root
+  hub.py                  publish / download the artifacts on the HF Hub (ADR-0003)
   models/
     classic.py            classic model
     bert.py               BERT model (same interface: fit / suggest(titles, k))
+    artifact.py           artifact format (manifest) and common loader load_artifact (ADR-0007)
+    checkpoints.py        BERT training checkpoints (last / best) and resume (ADR-0008)
   cli/
     train.py              tag-suggest-train: training, test evaluation, saving
     predict.py            tag-suggest-predict: tag suggestion for one title
+  api/
+    app.py                FastAPI app (create_app, routes under /api), tag-suggest-api command
+    schemas.py            request/response models and shared validation types
+    batch.py              CSV reading for the batch (encoding, separator, title column, row validation)
+    deps.py               loaded-model registry, environment configuration
+  ui/
+    app.py                Streamlit interface (layout only)
+    client.py             HTTP client of the API (the only module that does network calls)
+    results.py            pure logic: CSV merge of batch results, test-metrics table
+    sample.py             generates sample_titles.csv (test-set titles)
+    sample_titles.csv     sample file offered for download in the "File" tab (versioned)
 lab1/
-  artifacts/              trained models (stored with Git LFS, recreated by tag-suggest-train)
+  artifacts/              trained models (downloaded from the HF Hub by tag-suggest-download, recreated by tag-suggest-train)
   stackoverflow_posts.csv data
   eda.ipynb               exploratory data analysis
   task                    specification
 tests/                    pytest tests
+Dockerfile                single image: Nginx + FastAPI + Streamlit under supervisord (ADR-0010)
+docker/                   nginx.conf, supervisord.conf, entrypoint.sh, download_weights.py
+scripts/smoke_test.sh     smoke test of the image
 docs/adr/                 decision records
 ```
 
-Dependency rule: the future UI only talks to the future API over HTTP and never imports the models; the API depends on the models, never the other way round.
+Dependency rule: the UI only talks to the API over HTTP and never imports the models; the API depends on the models, never the other way round.
 
 ### Setup
 
@@ -100,9 +117,150 @@ uv run tag-suggest-predict --model bert "How to declare a variable in python"
 
 `tag-suggest-train` writes to `lab1/artifacts/<model>/`:
 
-- the model: `model.joblib` for the classic model, or `save_pretrained` files for BERT;
-- `tags.json`: the tag vocabulary;
+- `manifest.json`: format version, model type (`classic` or `bert`), tag vocabulary, library versions, training date and Git commit (ADR-0007);
+- the model: `model.joblib` (the scikit-learn pipeline only) for the classic model, or `save_pretrained` files (safetensors, tokenizer) for BERT;
 - `metrics.json`: the test metrics and the selected hyperparameters;
 - `test_post_ids.json`: the test-set posts, to check that both models are evaluated on the same posts.
 
-The trained models are versioned with Git LFS (the BERT model is about 420 MB), so `tag-suggest-predict` works right after cloning. Install Git LFS before cloning, or run `git lfs pull` afterwards to download them. `tag-suggest-train` overwrites them when you retrain.
+#### Resuming a BERT training
+
+BERT trains for up to 20 epochs. At the end of each epoch `tag-suggest-train --model bert` writes two checkpoints (ADR-0008) to `checkpoints/bert/` (change it with `--checkpoints-dir`):
+
+- `last.pt`: everything needed to resume exactly where the training stopped (weights, AdamW and scheduler state, epoch, random states including the DataLoader's, validation history);
+- `best.pt`: the weights of the epoch with the best validation micro-F1. The final artifact is produced from this one.
+
+After an interruption, run the same command with `--resume`:
+
+```bash
+uv run tag-suggest-train --model bert --resume
+```
+
+The resumed training gives the same weights as an uninterrupted one (up to GPU numerical noise). A resume is refused, with a message listing the differences, if the hyperparameters, the tag vocabulary, the seed or the data changed since the checkpoint. Without `--resume`, a new training starts from scratch and overwrites the existing checkpoints. If there is no checkpoint yet, `--resume` simply starts from the beginning. The classic model has no checkpoints.
+
+Checkpoints are not artifacts: they are ignored by Git (`.gitignore`) and by Docker (`.dockerignore`), and are never served.
+
+The weights are published on a public model repo of the Hugging Face Hub (ADR-0003). Right after cloning, download them, then predict (no Git LFS, no token and no CSV needed):
+
+```bash
+uv run tag-suggest-download                  # classic/ and bert/ at the pinned revision -> lab1/artifacts/
+uv run tag-suggest-predict --model classic "How to declare a variable in python"
+```
+
+`tag-suggest-train` overwrites `lab1/artifacts/<model>/` when you retrain. The old weights remain in the Git LFS history of the repository (not needed any more).
+
+### Model weights on the Hub
+
+`models.lock.json`, at the repository root, pins what the code deploys: the `repo_id` of the model repo and the `revision` (commit sha) of the weights. `tag-suggest-download [--model classic|bert] [--dest DIR]` downloads both model folders (or only the chosen ones) at that revision, and fails with "aucune révision épinglée" while `revision` is empty. The Docker image downloads the same revision at build time (`docker/download_weights.py`, same logic without importing the package, to keep the weights layer independent from the code). `tag_suggest.hub.pinned_revision()` returns the pinned revision in Python.
+
+After a training, publish the new artifact and pin the revision:
+
+```bash
+uv run tag-suggest-publish --model classic --pin    # validates the artifact with load_artifact, uploads classic/, prints the revision
+uv run tag-suggest-publish --model bert --pin
+git diff models.lock.json                            # then commit the new revision
+```
+
+`tag-suggest-publish` refuses an artifact that `load_artifact` rejects. It uses your own Hub token (`HF_TOKEN` or `hf auth login`), never one stored in the repository. Without `--pin` it only prints the revision. Each publication creates a commit in the model repo, so publish the second model with `--pin` too: the pinned revision is the one of the last commit, which contains both folders.
+
+One-time setup, by the repository owner (the code never creates the repo):
+
+1. create a **public** model repo on huggingface.co with the name written in `models.lock.json` (or change `repo_id` there);
+2. `uv run hf auth login` (a token with write access to that repo), or set `HF_TOKEN`;
+3. run `tag-suggest-publish --model classic` and `--model bert` once, with `--pin` on the last one;
+4. commit `models.lock.json`.
+
+### API
+
+FastAPI service that suggests tags for a title (title only, see ADR-0004; contract in ADR-0011). Both models are loaded at startup from `lab1/artifacts/<model>/`; startup does not fail if an artifact cannot be loaded, the failure is logged and `/api/health` answers 503.
+
+```bash
+uv run tag-suggest-api                                  # http://127.0.0.1:8000 (env HOST, PORT)
+uv run uvicorn tag_suggest.api.app:app --port 8000      # equivalent
+```
+
+Interactive documentation: `http://127.0.0.1:8000/api/docs` (OpenAPI schema in `/api/openapi.json`).
+
+| Route | Description |
+|---|---|
+| `POST /api/suggestions` | JSON body: `title` (required, 1 to 150 characters, trimmed), `model` (`classic` by default, or `bert`), `k` (1 to 10, default 3), `min_score` (0 to 1, default 0). Returns `model`, `model_revision` and `tags` (`[{tag, score}]`, by decreasing score, at most `k`, those below `min_score` removed). Validation errors are FastAPI 422s. |
+| `POST /api/suggestions/batch` | Batch: multipart form with a CSV `file` and the same parameters as form fields (`model`, `k`, `min_score`, validated like the single-title route). Returns `model`, `model_revision` and `rows`, one entry per data row: `row`, `title`, `tags` and `error` (`null` if the row is fine). `row` is the data row number: 1 is the first line after the header. See below. |
+| `GET /api/health` | 200 when both models are loaded, 503 otherwise. |
+| `GET /api/models` | For each model: revision, tag vocabulary and test metrics (from `metrics.json`). |
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/suggestions -H "Content-Type: application/json"      -d '{"title": "How to use c# generics & c++ templates", "k": 3}'
+```
+
+Batch file format:
+
+- UTF-8 with or without BOM; the separator (`,` or `;`, so Excel exports in French work) is detected on the header line only; a title containing a comma goes between double quotes.
+- A `title` column is required; other columns are ignored. Values are read as plain text: a title such as `NA` or `null` stays a title.
+- A title that is empty or longer than 150 characters (after trimming, as for a single title) is an error on its row (`error` is set, `tags` is empty); the other rows are processed. Blank lines count as rows with an empty title, except at the end of the file.
+- 413 above 1 MB (1,000,000 bytes) or 1,000 data rows; 422 if the file is empty, not UTF-8 or has no `title` column (the `detail` says which). The lab CSV (`lab1/stackoverflow_posts.csv`, about 10,000 rows) is refused on purpose.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/suggestions/batch -F "file=@titles.csv" -F "model=classic" -F "k=3" -F "min_score=0.1"
+```
+
+The `/api` prefix is part of the routes themselves (router with `prefix="/api"`, docs on `/api/docs`), not a `root_path`: a reverse proxy such as Nginx forwards `/api/...` unchanged, and the same URLs work with `uvicorn` alone.
+
+Configuration (environment variables): `TAG_SUGGEST_ARTIFACTS_DIR` (artifacts folder, default `lab1/artifacts`), `TAG_SUGGEST_MODEL_REVISION` (revision reported in responses, default `local`), and for the batch `TAG_SUGGEST_BATCH_MAX_BYTES` (default 1000000), `TAG_SUGGEST_BATCH_MAX_ROWS` (default 1000) and `TAG_SUGGEST_CHUNK_SIZE` (number of titles passed to `suggest()` at a time, default 64; a *chunk* is this internal split, not a Batch). An invalid value is ignored (default used). No authentication, rate limiting or CORS.
+
+Tests: `uv run pytest -m "not integration"` runs the API tests (`tests/test_api.py`, `tests/test_api_batch.py`) with fake suggesters (no weights, no torch); `uv run pytest -m integration` uses the real classic artifact.
+
+### Interface
+
+Streamlit app that only calls the API over HTTP (it never imports the models, see ADR-0006). Start the API first, then:
+
+```bash
+uv run tag-suggest-api                              # terminal 1: http://127.0.0.1:8000
+uv run streamlit run tag_suggest/ui/app.py          # terminal 2: http://localhost:8501
+```
+
+The API address comes from the `TAG_SUGGEST_API_URL` environment variable (default `http://localhost:8000`; in the Docker image, an internal address that does not go through Nginx).
+
+- **"Un titre" tab**: title, model (classic by default, or BERT), `k` (1 to 10, 3 by default) and minimum score; the "compare the two models" option shows both suggestions side by side; the test metrics of each model come from `GET /api/models`.
+- **"Fichier" tab**: upload a CSV with a `title` column, see the results table and download them as a CSV that keeps the columns of the original file (matched by row number) plus `suggested_tags`, `suggested_scores` and `error`. A sample file with the test-set titles can be downloaded.
+- API errors are shown as messages: 422 with the readable validation detail, 413 (file too large), API unreachable.
+
+`tag_suggest/ui/sample_titles.csv` is a static, versioned file (the lab CSV is not in the Docker image). To regenerate it from `lab1/artifacts/classic/test_post_ids.json` and the lab CSV: `uv run python -m tag_suggest.ui.sample`.
+
+Tests: `tests/test_ui_client.py` (HTTP client with `httpx.MockTransport`, CSV merge) and `tests/test_ui_app.py` (the page runs with Streamlit's `AppTest` on a simulated API, no network).
+
+### Docker
+
+A single image (`Dockerfile` at the root, ADR-0010) runs the whole service on port **7860**: Nginx sends `/` to Streamlit and `/api/` to FastAPI (path forwarded unchanged), supervisord starts and restarts Nginx, uvicorn (`127.0.0.1:8000`) and Streamlit (`127.0.0.1:8501`), and everything runs as UID 1000 (`user`), as a Docker Space requires. The configuration is in `docker/` (`nginx.conf`, `supervisord.conf`, `entrypoint.sh`). Dependencies come from `uv sync --frozen --no-dev` (CPU torch), and the weights are baked into the image under `/opt/artifacts` (`TAG_SUGGEST_ARTIFACTS_DIR`), so the container does not need the Hub to start.
+
+```bash
+# Nominal build: weights of the revision pinned in models.lock.json, downloaded from the Hub
+docker build -t tag-suggest .
+
+docker run --rm -p 7860:7860 tag-suggest     # http://localhost:7860 (UI), http://localhost:7860/api/docs
+```
+
+The weights are downloaded in their own layer, which only depends on `models.lock.json`: changing the code does not download BERT again (438 MB). The build fails with "aucune révision épinglée" while `revision` is `null` in `models.lock.json` (see "Model weights on the Hub").
+
+**Local build, for local verification only.** To test the image before the weights are published and pinned, take the artifacts from a local folder (named build context `artifacts`) instead of the Hub. Never use this image to deploy: its weights are not tied to a pinned revision (the API reports `local`).
+
+```bash
+docker build -t tag-suggest:local --build-arg ARTIFACTS_SOURCE=local --build-context artifacts=lab1/artifacts .
+docker run --rm -p 7860:7860 tag-suggest:local
+```
+
+Smoke test (`scripts/smoke_test.sh`, bash, also run by the CI): starts a container, waits up to 300 s (`TIMEOUT`) for `/api/health` to answer 200, checks that `/` serves Streamlit (also `/_stcore/health` through Nginx), `/api/docs`, and a `POST /api/suggestions`, then removes the container. On failure it exits non-zero and prints the container logs. Without argument it builds the image (nominal build); with an image tag it tests that image. `PORT` (default 7860) is the host port.
+
+```bash
+scripts/smoke_test.sh                  # builds then tests (needs a pinned revision)
+scripts/smoke_test.sh tag-suggest:local
+```
+
+The Nginx limit (`client_max_body_size 2m`) is above the API batch limit (1 MB by default) so that the API itself answers 413; if you raise `TAG_SUGGEST_BATCH_MAX_BYTES`, raise it in `docker/nginx.conf` too.
+
+### CI
+
+`.github/workflows/ci.yml` runs on every push and pull request (a new run cancels the obsolete one on the same ref; `contents: read` only; checkout without Git LFS, ADR-0003):
+
+- job `test`: `uv sync --frozen` (uv cache keyed on `uv.lock`, CPU torch), `uv run ruff check`, `uv run pytest -m "not integration"`, then the integration test: `tag-suggest-download --model classic` into a clean folder (`TAG_SUGGEST_ARTIFACTS_DIR`) and `uv run pytest -m integration`;
+- job `image`: Docker build with Buildx and layer cache (`type=gha`, nothing is pushed), then `scripts/smoke_test.sh` on the built image. The weights layer only depends on `models.lock.json`, so BERT is downloaded again only when the pinned revision changes.
+
+The integration test and the image need the weights on the Hub. While `revision` is `null` in `models.lock.json` (see "Model weights on the Hub"), a first job `pin` reports `aucune révision épinglée : intégration et image sautées` as a warning, and both are skipped instead of failing. They run, and must pass, as soon as a revision is pinned.

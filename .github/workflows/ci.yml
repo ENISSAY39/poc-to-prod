@@ -1,0 +1,101 @@
+# CI (ADR-0013) : à chaque push et chaque pull request.
+#   test  : lint, tests rapides, puis test d'intégration avec l'artefact classique du Hub
+#   image : build de l'image (cache des couches), puis test de fumée du conteneur
+# Pas de Git LFS (ADR-0003) : les poids viennent du HF Hub, à la révision de models.lock.json.
+# Tant que cette révision est nulle (poids pas encore publiés, voir README), l'intégration et
+# l'image sont sautées avec un avertissement, au lieu d'échouer.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_FROZEN: "1" # uv run ne modifie jamais uv.lock
+  IMAGE: tag-suggest:ci
+
+jobs:
+  pin:
+    name: Révision épinglée
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      pinned: ${{ steps.pin.outputs.pinned }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+          persist-credentials: false
+          sparse-checkout: models.lock.json
+          sparse-checkout-cone-mode: false
+      - id: pin
+        run: |
+          revision="$(jq -r '.revision // empty' models.lock.json)"
+          if [ -n "$revision" ]; then
+            echo "pinned=true" >> "$GITHUB_OUTPUT"
+            echo "Révision épinglée : $revision"
+          else
+            echo "pinned=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Poids non épinglés::aucune révision épinglée : intégration et image sautées, voir README"
+          fi
+
+  test:
+    name: Lint et tests
+    needs: pin
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Installer les dépendances (torch CPU sous Linux)
+        run: uv sync --frozen
+      - name: Lint
+        run: uv run ruff check
+      - name: Tests rapides
+        run: uv run pytest -m "not integration"
+      - name: Télécharger l'artefact classique du Hub
+        if: needs.pin.outputs.pinned == 'true'
+        # Dossier propre : le checkout sans LFS laisse des pointeurs dans lab1/artifacts.
+        run: uv run tag-suggest-download --model classic --dest "$RUNNER_TEMP/artifacts"
+      - name: Test d'intégration
+        if: needs.pin.outputs.pinned == 'true'
+        env:
+          TAG_SUGGEST_ARTIFACTS_DIR: ${{ runner.temp }}/artifacts
+        run: uv run pytest -m integration
+
+  image:
+    name: Image et test de fumée
+    needs: pin
+    if: needs.pin.outputs.pinned == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - name: Construire l'image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Test de fumée
+        run: bash scripts/smoke_test.sh "$IMAGE"

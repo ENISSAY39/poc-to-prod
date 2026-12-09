@@ -28,6 +28,9 @@ dependencies = [
 [project.scripts]
 tag-suggest-train = "tag_suggest.cli.train:main"
 tag-suggest-predict = "tag_suggest.cli.predict:main"
+tag-suggest-api = "tag_suggest.api.app:main"
+tag-suggest-publish = "tag_suggest.hub:publish_main"
+tag-suggest-download = "tag_suggest.hub:download_main"
 
 [dependency-groups]
 dev = [
@@ -51,6 +54,9 @@ packages = ["tag_suggest"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "integration: utilise un vrai artefact (poids sur disque), exclu avec -m \"not integration\"",
+]
 
 [tool.ruff]
 line-length = 110

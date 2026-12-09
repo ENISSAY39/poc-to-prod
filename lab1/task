@@ -48,6 +48,7 @@ pour la modélisation ; voir docs/adr/0006-package-unique-tag-suggest.md)
     models/
       classic.py modèle classique (fit / suggest(titles, k))
       bert.py    modèle BERT (même interface)
+      artifact.py format d'artefact (manifeste) et chargeur commun load_artifact
     cli/
       train.py   uv run tag-suggest-train --model {classic,bert}
                  -> entraîne, évalue sur le test, sauvegarde dans lab1/artifacts/<model>/
@@ -55,7 +56,9 @@ pour la modélisation ; voir docs/adr/0006-package-unique-tag-suggest.md)
                  -> recharge lab1/artifacts/<model>/ et affiche les 3 tags + scores
     (api/ et ui/ : prévus par d'autres tickets ; l'interface ne parle à l'API qu'en
     HTTP, l'API dépend des modèles, jamais l'inverse)
-  lab1/artifacts/<model>/   modèle, tags.json, metrics.json (versionné avec Git LFS)
+  lab1/artifacts/<model>/   manifest.json (type, vocabulaire, versions, date, commit), modèle,
+                            metrics.json, test_post_ids.json (poids versionnés avec Git LFS ;
+                            voir docs/adr/0007-format-d-artefact-et-chargeur-commun.md)
   tests/                    pytest sur data.py et metrics.py (écrits par l'étudiant,
                             hors du périmètre des tickets)
   lab1/eda.ipynb            EDA (conservée)
