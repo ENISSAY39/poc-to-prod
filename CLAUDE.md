@@ -22,7 +22,7 @@ Spécification complète : `lab1/task`. EDA : `lab1/eda.ipynb`.
 
 ### Environnement
 
-`.venv/` à la racine (Python 3.12), dépendances dans `requirements.txt`. GPU : RTX 4060, 8 Go (CUDA).
+`.venv/` à la racine (Python 3.12), dépendances dans `pyproject.toml` (verrouillées dans `uv.lock`, installées avec `uv sync`). GPU : RTX 4060, 8 Go (CUDA).
 
 ## Commits
 

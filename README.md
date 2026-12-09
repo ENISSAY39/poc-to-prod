@@ -61,15 +61,21 @@ docs/adr/         decision records for the two models
 
 ### Setup
 
-With Python 3.12:
+The project is managed with [uv](https://docs.astral.sh/uv/) (Python 3.12, dependencies in `pyproject.toml`, locked in `uv.lock`). Install uv, then from the repository root:
 
 ```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate    Linux / macOS: source .venv/bin/activate
-pip install -r requirements.txt
+uv sync                      # project + dev group (pytest, ruff)
+uv sync --group notebook     # also jupyter, matplotlib, seaborn (for eda.ipynb)
 ```
 
-`requirements.txt` installs PyTorch for CUDA 13.2. Without an NVIDIA GPU, install the CPU build of `torch` instead; BERT then trains much more slowly.
+uv creates `.venv/` with the right Python version. Run commands with `uv run` (for example `uv run pytest`) or activate the environment (Windows: `.venv\Scripts\activate`, Linux / macOS: `source .venv/bin/activate`).
+
+`torch` depends on the platform, through uv sources in `pyproject.toml`:
+
+- **Windows**: PyTorch CUDA 13.2 wheels (RTX 4060). Check with `uv run python -c "import torch; print(torch.cuda.is_available())"`.
+- **Linux**: PyTorch CPU wheels, without any NVIDIA library (Docker image and CI). Use `uv sync --frozen --no-dev` for a runtime-only install. BERT then trains much more slowly.
+
+After changing dependencies in `pyproject.toml`, run `uv lock` and commit `uv.lock`.
 
 ### Usage
 
