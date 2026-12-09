@@ -1,0 +1,164 @@
+"""Poids des modèles sur le HF Hub : publication et téléchargement. Voir ADR-0003.
+
+Les artefacts (ADR-0007) vivent dans un repo modèle public du Hub, un dossier par modèle
+(`classic/`, `bert/`). Le repo GitHub épingle la révision à déployer dans `models.lock.json`
+(`repo_id` et `revision`) : un commit du code désigne toujours les mêmes poids. Le
+téléchargement se fait à cette révision, sans token et sans Git LFS.
+
+    tag-suggest-publish --model classic [--pin]    # envoie l'artefact local, affiche la révision
+    tag-suggest-download [--model M ...] [--dest D]  # télécharge la révision épinglée
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from huggingface_hub import snapshot_download, upload_folder
+from huggingface_hub.errors import HfHubHTTPError
+
+from tag_suggest.models import MODEL_NAMES, ArtifactError, load_artifact
+from tag_suggest.paths import ARTIFACTS_DIR, REPO_ROOT
+
+PIN_FILE = REPO_ROOT / "models.lock.json"
+
+
+class HubError(Exception):
+    """Une opération sur le Hub ne peut pas être faite ; le message dit quoi corriger."""
+
+
+@dataclass(frozen=True)
+class Pin:
+    repo_id: str
+    revision: str | None
+
+
+def read_pin(path: str | Path = PIN_FILE) -> Pin:
+    """Lit le fichier d'épinglage. Une révision vide ou `null` donne `revision=None`."""
+    path = Path(path)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        repo_id = raw["repo_id"]
+        revision = raw.get("revision") or None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise HubError(
+            f"{path} est illisible ou incomplet (attendu : repo_id et revision) : {error!r}"
+        ) from None
+    if not isinstance(repo_id, str) or not repo_id:
+        raise HubError(f"{path} : repo_id doit être le nom du repo modèle (ex. utilisateur/nom)")
+    return Pin(repo_id=repo_id, revision=revision)
+
+
+def write_pin(pin: Pin, path: str | Path = PIN_FILE) -> None:
+    data = {"repo_id": pin.repo_id, "revision": pin.revision}
+    Path(path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def pinned_revision(path: str | Path = PIN_FILE) -> str | None:
+    """La révision épinglée (sha de commit du repo modèle), ou `None` si rien n'est épinglé."""
+    return read_pin(path).revision
+
+
+def download(
+    dest: str | Path = ARTIFACTS_DIR,
+    pin_path: str | Path = PIN_FILE,
+    models: Sequence[str] = MODEL_NAMES,
+) -> Path:
+    """Télécharge les artefacts de `models` (les deux par défaut) à la révision épinglée dans `dest`.
+
+    Aucun token n'est exigé (repo public) et le CSV du lab n'est pas nécessaire.
+    """
+    pin = read_pin(pin_path)
+    if pin.revision is None:
+        raise HubError(
+            f"aucune révision épinglée dans {pin_path} : publiez les poids puis épinglez-les "
+            "(tag-suggest-publish --model ... --pin), voir README"
+        )
+    dest = Path(dest)
+    snapshot_download(
+        repo_id=pin.repo_id,
+        revision=pin.revision,
+        allow_patterns=[f"{name}/*" for name in models],
+        local_dir=dest,
+    )
+    return dest
+
+
+def publish(
+    model: str, artifacts_dir: str | Path = ARTIFACTS_DIR, pin_path: str | Path = PIN_FILE, pin: bool = False
+) -> str:
+    """Envoie l'artefact local de `model` dans son dossier du repo modèle ; renvoie la révision.
+
+    L'artefact est d'abord ouvert avec le chargeur commun : un artefact invalide n'est pas
+    publié. Le token est celui de l'utilisateur (`HF_TOKEN` ou `hf auth login`). Avec `pin`,
+    la révision obtenue est écrite dans le fichier d'épinglage.
+    """
+    directory = Path(artifacts_dir) / model
+    if not directory.is_dir():
+        raise HubError(f"{directory} n'existe pas : lancez d'abord tag-suggest-train --model {model}")
+    try:
+        load_artifact(directory)
+    except ArtifactError as error:
+        raise HubError(f"{directory} n'est pas un artefact valide, rien n'est publié : {error}") from None
+
+    target = read_pin(pin_path)
+    commit = upload_folder(
+        repo_id=target.repo_id,
+        folder_path=directory,
+        path_in_repo=model,
+        repo_type="model",
+        commit_message=f"Publish the {model} artifact",
+        ignore_patterns=["__pycache__/*", ".cache/*"],
+    )
+    revision = commit.oid
+    if pin:
+        write_pin(Pin(repo_id=target.repo_id, revision=revision), pin_path)
+    return revision
+
+
+def _run(parser: argparse.ArgumentParser, action):
+    try:
+        return action()
+    except HubError as error:
+        parser.exit(1, f"erreur : {error}\n")
+    except HfHubHTTPError as error:
+        parser.exit(
+            1,
+            f"erreur du Hub : {error}\nVérifiez que le repo existe et, pour publier, que vous êtes "
+            "connecté (HF_TOKEN ou hf auth login) avec un droit d'écriture.\n",
+        )
+
+
+def publish_main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="tag-suggest-publish", description=__doc__.split("\n\n")[0])
+    parser.add_argument("--model", choices=MODEL_NAMES, required=True)
+    parser.add_argument("--pin", action="store_true", help=f"écrit la révision obtenue dans {PIN_FILE.name}")
+    args = parser.parse_args(argv)
+
+    revision = _run(parser, lambda: publish(args.model, pin=args.pin))
+    print(f"Révision : {revision}")
+    if args.pin:
+        print(f"Épinglée dans {PIN_FILE.name} : à committer.")
+    else:
+        print(f"Pour l'épingler : relancez avec --pin, ou mettez-la dans {PIN_FILE.name}.")
+
+
+def download_main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="tag-suggest-download", description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "--model",
+        action="append",
+        choices=MODEL_NAMES,
+        help="modèle à télécharger, répétable (défaut : les deux)",
+    )
+    parser.add_argument(
+        "--dest", type=Path, default=ARTIFACTS_DIR, help="dossier cible (défaut : lab1/artifacts)"
+    )
+    args = parser.parse_args(argv)
+
+    dest = _run(parser, lambda: download(args.dest, models=args.model or MODEL_NAMES))
+    print(f"Artefacts de la révision {pinned_revision()} téléchargés dans {dest}", file=sys.stderr)
