@@ -1,0 +1,160 @@
+"""Registre des modèles chargés, configuration et dépendances FastAPI.
+
+Les tests remplacent `get_registry` (`app.dependency_overrides`) par un registre de faux
+suggesteurs. Le chargement réel (`load_registry`) n'est lancé qu'au démarrage de l'application.
+"""
+
+import json
+import logging
+import os
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from fastapi import Request
+
+from tag_suggest.api.schemas import TagScore
+from tag_suggest.paths import ARTIFACTS_DIR
+
+logger = logging.getLogger(__name__)
+
+MODEL_NAMES = ("classic", "bert")
+ARTIFACTS_DIR_ENV = "TAG_SUGGEST_ARTIFACTS_DIR"
+REVISION_ENV = "TAG_SUGGEST_MODEL_REVISION"
+DEFAULT_REVISION = "local"
+
+# Batch (CSV de titres) : limites de taille et découpage interne en chunks.
+BATCH_MAX_BYTES_ENV = "TAG_SUGGEST_BATCH_MAX_BYTES"
+BATCH_MAX_ROWS_ENV = "TAG_SUGGEST_BATCH_MAX_ROWS"
+CHUNK_SIZE_ENV = "TAG_SUGGEST_CHUNK_SIZE"
+DEFAULT_BATCH_MAX_BYTES = 1_000_000  # 1 Mo
+DEFAULT_BATCH_MAX_ROWS = 1_000
+DEFAULT_CHUNK_SIZE = 64
+
+
+def _positive_int_from_env(name: str, default: int) -> int:
+    """Entier strictement positif de la variable d'environnement, sinon `default` (absente ou invalide)."""
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        logger.warning("%s=%r ignorée (entier strictement positif attendu), défaut %d", name, raw, default)
+        return default
+    return value
+
+
+def batch_max_bytes_from_env() -> int:
+    """Taille maximale d'un CSV de batch en octets : `TAG_SUGGEST_BATCH_MAX_BYTES`, sinon 1 Mo."""
+    return _positive_int_from_env(BATCH_MAX_BYTES_ENV, DEFAULT_BATCH_MAX_BYTES)
+
+
+def batch_max_rows_from_env() -> int:
+    """Nombre maximal de lignes de données d'un batch : `TAG_SUGGEST_BATCH_MAX_ROWS`, sinon 1 000."""
+    return _positive_int_from_env(BATCH_MAX_ROWS_ENV, DEFAULT_BATCH_MAX_ROWS)
+
+
+def chunk_size_from_env() -> int:
+    """Taille des chunks passés à `suggest()` : `TAG_SUGGEST_CHUNK_SIZE`, sinon 64."""
+    return _positive_int_from_env(CHUNK_SIZE_ENV, DEFAULT_CHUNK_SIZE)
+
+
+def artifacts_dir_from_env() -> Path:
+    """Dossier des artefacts : `TAG_SUGGEST_ARTIFACTS_DIR`, sinon `lab1/artifacts`."""
+    return Path(os.environ.get(ARTIFACTS_DIR_ENV) or ARTIFACTS_DIR)
+
+
+def revision_from_env() -> str:
+    """Révision des poids servis : `TAG_SUGGEST_MODEL_REVISION`, sinon `local`.
+
+    Point d'entrée pour l'épinglage de la révision du HF Hub (ticket #7).
+    """
+    return os.environ.get(REVISION_ENV) or DEFAULT_REVISION
+
+
+@dataclass(frozen=True)
+class LoadedModel:
+    suggester: Any  # un Suggester : `vocabulary` et `suggest(titles, k)`
+    revision: str
+    metrics: dict[str, Any] = field(default_factory=dict)
+
+
+class ModelUnavailable(Exception):
+    """Le modèle demandé n'est pas chargé."""
+
+
+class ModelRegistry:
+    """Les modèles chargés, par nom."""
+
+    def __init__(self, models: dict[str, LoadedModel] | None = None):
+        self.models = dict(models or {})
+
+    @property
+    def missing(self) -> list[str]:
+        return [name for name in MODEL_NAMES if name not in self.models]
+
+    @property
+    def ready(self) -> bool:
+        return not self.missing
+
+    def get(self, name: str) -> LoadedModel:
+        try:
+            return self.models[name]
+        except KeyError:
+            raise ModelUnavailable(name) from None
+
+    def suggest(
+        self, name: str, titles: Sequence[str], k: int, min_score: float, chunk_size: int | None = None
+    ) -> list[list[TagScore]]:
+        """Une suggestion par titre : au plus k tags, par score décroissant, sans ceux sous le seuil.
+
+        Les titres sont passés au suggesteur par chunks de `chunk_size` (tous d'un coup si None),
+        pour borner la mémoire d'un gros batch.
+        """
+        suggester = self.get(name).suggester
+        size = chunk_size or max(len(titles), 1)
+        suggestions = []
+        for start in range(0, len(titles), size):
+            suggestions.extend(suggester.suggest(titles[start : start + size], k))
+        return [
+            [
+                TagScore(tag=tag, score=score)
+                for tag, score in sorted(s, key=lambda ts: -ts[1])[:k]
+                if score >= min_score
+            ]
+            for s in suggestions
+        ]
+
+
+def read_metrics(directory: Path) -> dict[str, Any]:
+    """Métriques de test de l'artefact (`metrics.json`), ou {} si le fichier n'existe pas."""
+    path = directory / "metrics.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def load_registry(
+    artifacts_dir: Path, revision: str, model_names: Sequence[str] = MODEL_NAMES
+) -> ModelRegistry:
+    """Charge les artefacts `<artifacts_dir>/<model>/`. Un modèle qui échoue est journalisé et
+    absent du registre : la route de santé répond alors 503."""
+    from tag_suggest.models import load_artifact  # import paresseux : tire torch pour BERT
+
+    models = {}
+    for name in model_names:
+        directory = artifacts_dir / name
+        try:
+            suggester = load_artifact(directory)
+        except Exception:
+            logger.exception("Chargement du modèle %s impossible (%s)", name, directory)
+            continue
+        models[name] = LoadedModel(suggester, revision, read_metrics(directory))
+        logger.info("Modèle %s chargé (révision %s)", name, revision)
+    return ModelRegistry(models)
+
+
+def get_registry(request: Request) -> ModelRegistry:
+    return request.app.state.registry
