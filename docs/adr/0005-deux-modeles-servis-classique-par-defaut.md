@@ -1,0 +1,13 @@
+# Modèles servis : le classique et BERT, le classique par défaut
+
+Le lab 1 a produit deux suggesteurs mesurés sur le même test set (ADR-0001, ADR-0002). Le service les sert tous les deux, avec un paramètre `model` qui vaut `classic` par défaut ou `bert`. Les deux sont chargés au démarrage. Le modèle classique est le défaut parce que c'est celui dont la suggestion est la meilleure sur les métriques mesurées. Servir les deux permet au visiteur de les comparer pour un même titre.
+
+## Considered Options
+
+- **Servir seulement le meilleur modèle** : un seul chargement et moins de mémoire, mais la démo perd la comparaison « classique vs BERT » qui est l'objet du lab.
+- **Servir seulement BERT** : c'est le modèle le plus lourd et le plus lent sur CPU, sans gain mesuré sur le test set.
+- **Charger un modèle à la demande** : démarrage plus léger, mais la première requête de chaque modèle serait lente, et la route de santé ne dirait plus si le service est réellement prêt.
+
+## Consequences
+
+La route de santé ne répond 200 que lorsque les deux modèles sont chargés. Les deux modèles occupent la mémoire du conteneur en permanence. Chaque réponse indique le modèle et la révision des poids qui ont répondu. Si BERT dépasse un jour le modèle classique sur les métriques, changer le défaut est un changement de contrat de l'API (ADR-0011).

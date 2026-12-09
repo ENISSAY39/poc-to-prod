@@ -11,4 +11,4 @@ Le second modèle doit être « un BERT » et aller plus loin que le modèle cla
 
 ## Consequences
 
-Le modèle sauvegardé (`save_pretrained`, environ 400 Mo) va dans `lab1/artifacts/bert/`. Il est versionné avec Git LFS, car il dépasse la limite de 100 Mo par fichier de GitHub : `predict.py` marche donc dès le clonage, après `git lfs pull`. Le tokenizer `uncased` met les titres en minuscules, ce qui fait disparaître la casse (`Java` / `java`), sans effet sur des tags qui sont tous en minuscules.
+Le modèle sauvegardé (`save_pretrained`, environ 400 Mo) va dans `lab1/artifacts/bert/`. Comme il dépasse la limite de 100 Mo par fichier de GitHub, il a d'abord été versionné avec Git LFS. L'ADR-0003 le déplace ensuite sur un repo modèle du HF Hub, à une révision épinglée : après un clonage, il faut donc le télécharger avant de suggérer des tags. Le tokenizer `uncased` met les titres en minuscules, ce qui fait disparaître la casse (`Java` / `java`), sans effet sur des tags qui sont tous en minuscules.

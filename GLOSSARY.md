@@ -24,8 +24,12 @@ L'ensemble des K tags les plus fréquents (K = 50 par défaut) qu'un modèle sai
 _Avoid_: classes, label set
 
 **Suggestion**:
-La liste classée des k tags du vocabulaire jugés les plus probables pour un titre, chacun avec son score (k = 3 par défaut).
+La liste classée d'au plus k tags du vocabulaire jugés les plus probables pour un titre, chacun avec son score (k = 3 par défaut). Les tags dont le score est sous le seuil choisi en sont retirés.
 _Avoid_: prédiction, recommandation
+
+**Batch**:
+Un fichier de titres soumis d'un coup, qui reçoit une suggestion par titre. Sans rapport avec la taille de batch de l'entraînement de BERT, qui est un réglage du modèle.
+_Avoid_: lot, fichier de posts
 
 **Modèle classique**:
 Le suggesteur de référence, fondé sur des représentations de mots sans pré-entraînement.
@@ -34,3 +38,19 @@ _Avoid_: baseline (comme nom propre), modèle simple
 **Modèle BERT**:
 Le suggesteur fondé sur un BERT pré-entraîné, fine-tuné sur les posts.
 _Avoid_: modèle avancé, transformer
+
+**Artefact**:
+Un modèle entraîné et figé, avec son vocabulaire de tags et sa provenance : la forme sous laquelle un modèle est servi.
+_Avoid_: checkpoint, modèle sauvegardé
+
+**Checkpoint**:
+L'état d'un entraînement du modèle BERT à la fin d'une epoch, de quoi le reprendre là où il s'est arrêté. Un checkpoint n'est jamais servi.
+_Avoid_: artefact, sauvegarde
+
+**Suggesteur**:
+Un objet qui, pour une liste de titres, produit une suggestion par titre. Le modèle classique et le modèle BERT en sont deux réalisations.
+_Avoid_: prédicteur, moteur
+
+**Manifeste**:
+Le fichier qui décrit le contenu d'un artefact : type de modèle, vocabulaire de tags et provenance de l'entraînement.
+_Avoid_: métadonnées, config
