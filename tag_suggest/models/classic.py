@@ -4,7 +4,6 @@ one-vs-rest. Voir docs/adr/0001-modele-classique-tfidf-logreg.md.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -18,8 +17,10 @@ from sklearn.preprocessing import MultiLabelBinarizer
 
 from tag_suggest import metrics
 from tag_suggest.metrics import Suggestion
+from tag_suggest.models.artifact import write_manifest
 
 MODEL_FILE = "model.joblib"
+LIBRARIES = ["scikit-learn", "numpy"]  # versions notées dans le manifeste
 
 # Un token est une suite de lettres, chiffres, `#`, `+`, `.` et `-` qui ne finit ni par
 # `.` ni par `-` : on garde `c#`, `c++`, `.net` et `asp.net-mvc`, mais `python.` en fin
@@ -97,23 +98,17 @@ class ClassicSuggester:
         }
 
     def save(self, directory: str | Path) -> None:
+        """Sauve le seul pipeline scikit-learn et le manifeste (ADR-0007), pas cette classe."""
+        if self._pipeline is None:
+            raise RuntimeError("le modèle n'est pas entraîné")
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
-        joblib.dump(self, directory / MODEL_FILE)
+        joblib.dump(self._pipeline, directory / MODEL_FILE)
+        write_manifest(directory, "classic", self.vocabulary, LIBRARIES)
 
     @classmethod
-    def load(cls, directory: str | Path) -> ClassicSuggester:
-        # PROVISOIRE, jusqu'au ticket #6 (format d'artefact, ADR-0007). Les artefacts du
-        # lab 1 pickle la classe sous le nom de module `classic` (l'ancien dossier
-        # lab1/scripts/ était dans sys.path). On expose donc ce module sous ce nom le
-        # temps du chargement. Le #6 ne sauvera plus que le pipeline scikit-learn et
-        # supprimera cet alias.
-        alias_added = sys.modules.setdefault("classic", sys.modules[__name__]) is sys.modules[__name__]
-        try:
-            model = joblib.load(Path(directory) / MODEL_FILE)
-        finally:
-            if alias_added:
-                del sys.modules["classic"]
-        if not isinstance(model, cls):
-            raise TypeError(f"{directory} ne contient pas un {cls.__name__}")
-        return model
+    def load(cls, directory: str | Path, vocabulary: Sequence[str]) -> ClassicSuggester:
+        """Recharge le pipeline sauvé par `save` ; le vocabulaire vient du manifeste."""
+        suggester = cls(vocabulary)
+        suggester._pipeline = joblib.load(Path(directory) / MODEL_FILE)
+        return suggester

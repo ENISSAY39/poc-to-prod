@@ -4,7 +4,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
@@ -17,6 +20,12 @@ from transformers import (
 
 from tag_suggest import metrics
 from tag_suggest.metrics import Suggestion
+from tag_suggest.models.artifact import write_manifest
+from tag_suggest.models.checkpoints import (
+    CheckpointStore,
+    capture_random_states,
+    restore_random_states,
+)
 
 PRETRAINED = "bert-base-uncased"
 MAX_LENGTH = 64
@@ -25,18 +34,38 @@ HEAD_LEARNING_RATE = 1e-3  # la tête part de zéro : à 2e-5 elle reste sous-en
 BATCH_SIZE = 32
 MAX_EPOCHS = 20
 WARMUP_RATIO = 0.1
+LIBRARIES = ["transformers", "torch"]  # versions notées dans le manifeste
 
 
 def _device() -> torch.device:
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
+@dataclass(frozen=True)
+class Hyperparameters:
+    """Réglages de l'entraînement (ADR-0002). `pretrained` peut être un dossier local (tests)."""
+
+    pretrained: str = PRETRAINED
+    max_length: int = MAX_LENGTH
+    encoder_learning_rate: float = ENCODER_LEARNING_RATE
+    head_learning_rate: float = HEAD_LEARNING_RATE
+    batch_size: int = BATCH_SIZE
+    max_epochs: int = MAX_EPOCHS
+    warmup_ratio: float = WARMUP_RATIO
+
+
 class BertSuggester:
     """Suggère les tags d'un titre, triés par la sigmoïde de la tête de classification."""
 
-    def __init__(self, vocabulary: Sequence[str], seed: int = 42):
+    def __init__(
+        self,
+        vocabulary: Sequence[str],
+        seed: int = 42,
+        hyperparameters: Hyperparameters | None = None,
+    ):
         self.vocabulary = list(vocabulary)
         self.seed = seed
+        self.hyperparameters = hyperparameters or Hyperparameters()
         self.best_epoch: int | None = None
         self.val_f1_micro_by_epoch: dict[int, float] = {}
         self.device = _device()
@@ -48,7 +77,7 @@ class BertSuggester:
             list(titles),
             padding=True,
             truncation=True,
-            max_length=MAX_LENGTH,
+            max_length=self.hyperparameters.max_length,
             return_tensors="pt",
         )
 
@@ -60,6 +89,17 @@ class BertSuggester:
                 targets[row, index[tag]] = 1.0
         return targets
 
+    def _training_config(self, data: Sequence, k: int) -> dict:
+        """Ce qui doit être identique pour qu'une reprise donne le même entraînement."""
+        fingerprint = hashlib.sha256(json.dumps(data, ensure_ascii=False).encode("utf-8")).hexdigest()
+        return {
+            **asdict(self.hyperparameters),
+            "seed": self.seed,
+            "k": k,
+            "vocabulary": self.vocabulary,
+            "data": fingerprint,
+        }
+
     def fit(
         self,
         train_titles: Sequence[str],
@@ -67,12 +107,41 @@ class BertSuggester:
         val_titles: Sequence[str],
         val_tags: Sequence[Sequence[str]],
         k: int = 3,
+        *,
+        checkpoint_dir: str | Path | None = None,
+        resume: bool = False,
     ) -> BertSuggester:
-        """Fine-tune BERT et garde l'epoch au meilleur F1 micro de validation."""
+        """Fine-tune BERT et garde l'epoch au meilleur F1 micro de validation.
+
+        Avec `checkpoint_dir`, écrit à chaque epoch un checkpoint « dernier » (de quoi reprendre à
+        l'identique) et, quand le F1 progresse, un checkpoint « meilleur » ; le modèle final vient
+        du meilleur (ADR-0008). Avec `resume`, repart du dernier checkpoint s'il existe, et lève
+        `CheckpointError` si la configuration a changé.
+        """
+        if resume and checkpoint_dir is None:
+            raise ValueError("resume demande un dossier de checkpoints")
+        hp = self.hyperparameters
+        store = CheckpointStore(checkpoint_dir) if checkpoint_dir is not None else None
+        data = [
+            list(train_titles),
+            [list(t) for t in train_tags],
+            list(val_titles),
+            [list(t) for t in val_tags],
+        ]
+        config = self._training_config(data, k)
+        saved = None
+        if store is not None:
+            if resume and store.has_last():
+                saved = store.load_last(config)  # refuse avant de charger quoi que ce soit d'autre
+            else:
+                if resume:
+                    print(f"  aucun checkpoint dans {store.directory} : entraînement depuis le début")
+                store.clear()
+
         torch.manual_seed(self.seed)
-        self._tokenizer = AutoTokenizer.from_pretrained(PRETRAINED)
+        self._tokenizer = AutoTokenizer.from_pretrained(hp.pretrained)
         self._model = AutoModelForSequenceClassification.from_pretrained(
-            PRETRAINED,
+            hp.pretrained,
             num_labels=len(self.vocabulary),
             problem_type="multi_label_classification",  # sigmoïde + BCEWithLogitsLoss
             id2label=dict(enumerate(self.vocabulary)),
@@ -80,27 +149,39 @@ class BertSuggester:
         ).to(self.device)
 
         encoded = self._encode(train_titles)
+        loader_generator = torch.Generator().manual_seed(self.seed)
         batches = DataLoader(
-            TensorDataset(
-                encoded["input_ids"], encoded["attention_mask"], self._targets(train_tags)
-            ),
-            batch_size=BATCH_SIZE,
+            TensorDataset(encoded["input_ids"], encoded["attention_mask"], self._targets(train_tags)),
+            batch_size=hp.batch_size,
             shuffle=True,
-            generator=torch.Generator().manual_seed(self.seed),
+            generator=loader_generator,
         )
         head = list(self._model.classifier.parameters())
         head_ids = {id(p) for p in head}
         encoder = [p for p in self._model.parameters() if id(p) not in head_ids]
         optimizer = torch.optim.AdamW(
-            [{"params": encoder, "lr": ENCODER_LEARNING_RATE}, {"params": head, "lr": HEAD_LEARNING_RATE}]
+            [
+                {"params": encoder, "lr": hp.encoder_learning_rate},
+                {"params": head, "lr": hp.head_learning_rate},
+            ]
         )
-        total_steps = len(batches) * MAX_EPOCHS
+        total_steps = len(batches) * hp.max_epochs
         scheduler = get_linear_schedule_with_warmup(
-            optimizer, int(WARMUP_RATIO * total_steps), total_steps
+            optimizer, int(hp.warmup_ratio * total_steps), total_steps
         )
 
-        best_score, best_state = -1.0, None
-        for epoch in range(1, MAX_EPOCHS + 1):
+        best_score, best_state, first_epoch = -1.0, None, 1
+        if saved is not None:
+            self._model.load_state_dict(saved["model"])
+            optimizer.load_state_dict(saved["optimizer"])
+            scheduler.load_state_dict(saved["scheduler"])
+            self.val_f1_micro_by_epoch = dict(saved["val_f1_micro_by_epoch"])
+            best_score, self.best_epoch = saved["best_score"], saved["best_epoch"]
+            first_epoch = saved["epoch"] + 1
+            restore_random_states(saved["random_states"], loader_generator)
+            print(f"  reprise après l'epoch {saved['epoch']} ({store.last_path})")
+
+        for epoch in range(first_epoch, hp.max_epochs + 1):
             self._model.train()
             total_loss = 0.0
             for input_ids, attention_mask, targets in batches:
@@ -120,9 +201,27 @@ class BertSuggester:
             print(f"  epoch {epoch}: loss {total_loss / len(batches):.4f}, val f1_micro {score:.4f}")
             if score > best_score:
                 best_score, self.best_epoch = score, epoch
-                best_state = {n: t.detach().cpu().clone() for n, t in self._model.state_dict().items()}
+                weights = {n: t.detach().cpu().clone() for n, t in self._model.state_dict().items()}
+                if store is not None:
+                    store.save_best(weights)
+                else:
+                    best_state = weights
+            if store is not None:
+                store.save_last(
+                    {
+                        "config": config,
+                        "epoch": epoch,
+                        "model": self._model.state_dict(),
+                        "optimizer": optimizer.state_dict(),
+                        "scheduler": scheduler.state_dict(),
+                        "random_states": capture_random_states(loader_generator),
+                        "val_f1_micro_by_epoch": self.val_f1_micro_by_epoch,
+                        "best_score": best_score,
+                        "best_epoch": self.best_epoch,
+                    }
+                )
 
-        self._model.load_state_dict(best_state)
+        self._model.load_state_dict(store.load_best() if store is not None else best_state)
         return self
 
     @torch.no_grad()
@@ -150,15 +249,15 @@ class BertSuggester:
         }
 
     def save(self, directory: str | Path) -> None:
-        """Sauvegarde modèle et tokenizer avec save_pretrained ; le vocabulaire est dans config.json."""
+        """Sauve modèle et tokenizer avec save_pretrained (safetensors), et le manifeste (ADR-0007)."""
         self._model.save_pretrained(directory)
         self._tokenizer.save_pretrained(directory)
+        write_manifest(directory, "bert", self.vocabulary, LIBRARIES)
 
     @classmethod
-    def load(cls, directory: str | Path) -> BertSuggester:
-        model = AutoModelForSequenceClassification.from_pretrained(directory)
-        id2label = model.config.id2label
-        suggester = cls([id2label[i] for i in range(len(id2label))])
+    def load(cls, directory: str | Path, vocabulary: Sequence[str]) -> BertSuggester:
+        """Recharge ce que `save` a écrit ; le chargeur a déjà vérifié id2label contre le vocabulaire."""
+        suggester = cls(vocabulary)
         suggester._tokenizer = AutoTokenizer.from_pretrained(directory)
-        suggester._model = model.to(suggester.device)
+        suggester._model = AutoModelForSequenceClassification.from_pretrained(directory).to(suggester.device)
         return suggester

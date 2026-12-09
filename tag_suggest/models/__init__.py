@@ -6,6 +6,23 @@ sous-package ne dépend ni de l'API ni de l'interface : c'est l'API qui dépend 
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Protocol
+
+from tag_suggest.models.artifact import ArtifactError, load_artifact
+
+__all__ = ["MODEL_NAMES", "ArtifactError", "Suggester", "load_artifact", "suggester_class"]
+
+
+class Suggester(Protocol):
+    """Ce que le chargeur rend, et que l'API et l'interface consomment (ADR-0006, ADR-0007)."""
+
+    vocabulary: list[str]
+
+    def suggest(self, titles: Sequence[str], k: int = 3) -> list[list[tuple[str, float]]]:
+        """Pour chaque titre, les k tags les plus probables avec leur score, par score décroissant."""
+        ...
+
 
 def _classic():
     from tag_suggest.models.classic import ClassicSuggester
