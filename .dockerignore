@@ -1,0 +1,30 @@
+# Contexte de build de l'image (ADR-0010) : seulement le code et les fichiers de dépendances.
+# Les poids viennent du HF Hub pendant le build (ADR-0003), jamais du repo.
+
+# Environnements, Git, caches
+.venv/
+.git/
+.github/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+**/__pycache__/
+**/*.pyc
+
+# Lab 1 : CSV, artefacts (Git LFS), notebooks. Pour la variante de build locale, les
+# artefacts passent par un contexte nommé, pas par le contexte principal.
+lab1/
+**/*.ipynb
+
+# Poids et checkpoints d'entraînement
+checkpoints/
+**/checkpoints/
+**/*.safetensors
+**/*.joblib
+
+# Tests, documentation, scripts
+tests/
+docs/
+scripts/
+GLOSSARY.md
+CLAUDE.md
