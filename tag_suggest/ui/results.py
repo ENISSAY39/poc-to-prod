@@ -16,14 +16,31 @@ RESULT_COLUMNS = ["suggested_tags", "suggested_scores", "error"]
 _METRIC_NAME = re.compile(r"^(precision@\d+|recall@\d+|f1_micro|f1_macro)$")
 
 
+def detect_delimiter(header_line: str) -> str:
+    """`;` ou `,`, d'après la seule ligne d'en-tête, hors guillemets ; `,` en cas d'égalité.
+
+    Même règle que `tag_suggest.api.batch.detect_delimiter` : l'interface doit lire le fichier
+    comme l'API, pour que les numéros de ligne coïncident. Dupliquée ici, car l'interface ne parle à
+    l'API qu'en HTTP et n'importe pas son code.
+    """
+    counts = {",": 0, ";": 0}
+    in_quotes = False
+    for char in header_line:
+        if char == '"':
+            in_quotes = not in_quotes
+        elif not in_quotes and char in counts:
+            counts[char] += 1
+    return ";" if counts[";"] > counts[","] else ","
+
+
 def read_csv_text(content: bytes) -> pd.DataFrame:
     """Lit un CSV d'utilisateur en texte brut (UTF-8 avec ou sans BOM, séparateur `,` ou `;`).
 
     `keep_default_na=False` : un titre « NA » ou « null » reste du texte.
     """
     text = content.decode("utf-8-sig")
-    header = text.split("\n", 1)[0]
-    separator = ";" if header.count(";") > header.count(",") else ","
+    lines = text.splitlines()
+    separator = detect_delimiter(lines[0] if lines else "")
     return pd.read_csv(
         io.StringIO(text), sep=separator, dtype=str, keep_default_na=False, skip_blank_lines=False
     )
