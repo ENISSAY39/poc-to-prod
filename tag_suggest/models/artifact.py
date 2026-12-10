@@ -110,6 +110,8 @@ def read_manifest(directory: str | Path) -> Manifest:
     missing = [name for name in Manifest.__dataclass_fields__ if name not in raw]
     if missing:
         raise ArtifactError(f"{path} : champs obligatoires absents : {', '.join(missing)}")
+    if not isinstance(raw["type"], str):
+        raise ArtifactError(f"{path} : type doit être une chaîne (par exemple « classic » ou « bert »)")
     vocabulary = raw["vocabulary"]
     if not isinstance(vocabulary, list) or not all(isinstance(tag, str) for tag in vocabulary):
         raise ArtifactError(f"{path} : vocabulary doit être une liste de tags (chaînes)")
