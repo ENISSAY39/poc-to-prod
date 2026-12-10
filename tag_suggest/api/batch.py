@@ -6,12 +6,18 @@ liste de titres bruts, une par ligne de données.
 
 import csv
 import io
+import threading
 
 from pydantic import TypeAdapter, ValidationError
 
 from tag_suggest.api.schemas import MAX_TITLE_LENGTH, Title
 
 _title_adapter = TypeAdapter(Title)
+
+# Le module csv refuse par défaut une cellule de plus de 131 072 caractères (`csv.Error`). La limite
+# est globale au processus et les routes synchrones tournent dans plusieurs threads : on ne la
+# relève qu'avec ce verrou, et jamais au-delà de la taille du fichier en cours de lecture.
+_field_limit_lock = threading.Lock()
 
 
 def detect_delimiter(header_line: str) -> str:
@@ -38,6 +44,18 @@ def check_title(raw: str | None) -> tuple[str, str | None]:
         return raw, "Titre vide"
 
 
+def _allow_fields_up_to(size: int) -> None:
+    """Relève la limite de taille d'une cellule du module csv jusqu'à `size` au plus, sans jamais la baisser.
+
+    Une cellule ne peut pas dépasser le fichier qui la contient, et `size` est la taille d'un fichier
+    déjà borné par `TAG_SUGGEST_BATCH_MAX_BYTES` : une cellule géante devient ainsi un titre trop long
+    (erreur sur sa ligne) au lieu d'un `csv.Error`.
+    """
+    with _field_limit_lock:
+        if csv.field_size_limit() < size:
+            csv.field_size_limit(size)
+
+
 class InvalidBatchFile(ValueError):
     """Le fichier n'est pas un CSV de titres exploitable (le message est renvoyé au client)."""
 
@@ -60,13 +78,20 @@ def read_titles(content: bytes, max_rows: int | None = None) -> list[str | None]
         raise InvalidBatchFile("Le fichier doit être encodé en UTF-8 (avec ou sans BOM).") from None
     if not text.strip():
         raise InvalidBatchFile("Le fichier est vide : un en-tête avec une colonne `title` est attendu.")
+    _allow_fields_up_to(len(text))
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=detect_delimiter(text.splitlines()[0]))
-    header = next(reader)
+    try:
+        header = next(reader)
+    except csv.Error as error:
+        raise InvalidBatchFile(f"Le fichier n'est pas un CSV lisible : {error}") from None
     if "title" not in header:
         found = ", ".join(header)
         raise InvalidBatchFile(f"Colonne `title` absente de l'en-tête (colonnes trouvées : {found}).")
     index = header.index("title")
-    rows = list(reader)
+    try:
+        rows = list(reader)
+    except csv.Error as error:
+        raise InvalidBatchFile(f"Le fichier n'est pas un CSV lisible : {error}") from None
     while rows and not rows[-1]:
         rows.pop()
     if max_rows is not None and len(rows) > max_rows:
