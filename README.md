@@ -67,6 +67,7 @@ tag_suggest/              the single Python package (ADR-0006)
     app.py                Streamlit interface (layout only)
     client.py             HTTP client of the API (the only module that does network calls)
     results.py            pure logic: CSV merge of batch results, test-metrics table
+    mode.py               pure logic: user / developer mode from the URL, model used in user mode
     sample.py             generates sample_titles.csv (test-set titles)
     sample_titles.csv     sample file offered for download in the "File" tab (versioned)
 lab1/
@@ -218,6 +219,13 @@ uv run streamlit run tag_suggest/ui/app.py          # terminal 2: http://localho
 ```
 
 The API address comes from the `TAG_SUGGEST_API_URL` environment variable (default `http://localhost:8000`; in the Docker image, an internal address that does not go through Nginx).
+
+A toggle in the sidebar switches between two modes (ADR-0015), without login:
+
+- **User mode** (default): a title field and the 3 most probable tags with their score, nothing else (no model choice, `k`, threshold, metrics, weights revision, comparison or "Fichier" tab). The classic model is used if the API serves it, otherwise the first served model.
+- **Developer mode**: the full interface below. `?mode=dev` in the URL opens it directly, and toggling updates the URL, so the link can be shared (`?mode=dev` is removed again when going back to user mode). The choice is kept in `st.session_state`.
+
+Developer mode:
 
 - **"Un titre" tab**: title, model (classic by default, or BERT; only the models listed by `GET /api/models` are offered, and the comparison only when both are served), `k` (1 to 10, 3 by default) and minimum score; the "compare the two models" option shows both suggestions side by side; the test metrics of each model come from `GET /api/models`.
 - **"Fichier" tab**: upload a CSV with a `title` column, see the results table and download them as a CSV that keeps the columns of the original file (matched by row number) plus `suggested_tags`, `suggested_scores` and `error`. A sample file with the test-set titles can be downloaded.

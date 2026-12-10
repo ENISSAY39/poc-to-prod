@@ -31,6 +31,14 @@ _Avoid_: prédiction, recommandation
 Un fichier de titres soumis d'un coup, qui reçoit une suggestion par titre. Sans rapport avec la taille de batch de l'entraînement de BERT, qui est un réglage du modèle.
 _Avoid_: lot, fichier de posts
 
+**Mode utilisateur**:
+L'affichage par défaut de l'interface : un titre à saisir, 3 tags suggérés avec leur score, rien d'autre.
+_Avoid_: mode simple, mode lambda
+
+**Mode développeur**:
+L'affichage complet de l'interface, avec le choix du modèle, de k et du seuil, la comparaison, les métriques de test, la révision des poids et l'envoi d'un batch. Le visiteur le choisit lui-même, sans connexion.
+_Avoid_: mode avancé, mode admin
+
 **Modèle classique**:
 Le suggesteur de référence, fondé sur des représentations de mots sans pré-entraînement.
 _Avoid_: baseline (comme nom propre), modèle simple
