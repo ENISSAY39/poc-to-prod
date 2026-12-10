@@ -254,7 +254,7 @@ scripts/smoke_test.sh                  # builds then tests (needs a pinned revis
 scripts/smoke_test.sh tag-suggest:local
 ```
 
-The Nginx limit (`client_max_body_size 2m`) is above the API batch limit (1 MB by default) so that the API itself answers 413; if you raise `TAG_SUGGEST_BATCH_MAX_BYTES`, raise it in `docker/nginx.conf` too.
+The Nginx limit on `/api/` (`client_max_body_size 2m`) is above the API batch limit (1 MB by default) so that the API itself answers 413. File uploads to Streamlit are capped at 2 MB by `--server.maxUploadSize=2` in `docker/supervisord.conf` (readable message in the uploader), with a 3 MB Nginx margin on `/`. If you raise `TAG_SUGGEST_BATCH_MAX_BYTES`, raise these three values too.
 
 ### CI
 
