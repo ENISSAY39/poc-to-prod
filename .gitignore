@@ -1,4 +1,7 @@
 .venv/
 __pycache__/
 .ipynb_checkpoints/
+*.csv
+!lab1/stackoverflow_posts.csv
+!tag_suggest/ui/sample_titles.csv
 checkpoints/
