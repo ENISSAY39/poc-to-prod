@@ -42,7 +42,8 @@ fail() {
 }
 
 echo "== Lancement du conteneur ${NAME} sur le port ${PORT}"
-docker run -d --name "$NAME" -p "${PORT}:7860" "$IMAGE" >/dev/null
+# /tmp vide, comme sur Render : le conteneur ne doit rien attendre de /tmp au démarrage.
+docker run -d --name "$NAME" --tmpfs /tmp:uid=1000,gid=1000 -p "${PORT}:7860" "$IMAGE" >/dev/null
 started=1
 
 echo "== Attente de ${BASE}/api/health (au plus ${TIMEOUT} s)"
