@@ -20,6 +20,7 @@ from tag_suggest.paths import ARTIFACTS_DIR
 logger = logging.getLogger(__name__)
 
 MODEL_NAMES = ("classic", "bert")
+SERVED_MODELS_ENV = "TAG_SUGGEST_MODELS"
 ARTIFACTS_DIR_ENV = "TAG_SUGGEST_ARTIFACTS_DIR"
 REVISION_ENV = "TAG_SUGGEST_MODEL_REVISION"
 DEFAULT_REVISION = "local"
@@ -63,6 +64,25 @@ def chunk_size_from_env() -> int:
     return _positive_int_from_env(CHUNK_SIZE_ENV, DEFAULT_CHUNK_SIZE)
 
 
+def served_models_from_env() -> tuple[str, ...]:
+    """Modèles servis : `TAG_SUGGEST_MODELS` (noms séparés par des virgules), sinon les deux.
+
+    Sur une machine de 512 Mo, `classic` seul évite de charger BERT et torch (ADR-0014). Un nom
+    inconnu ou une liste vide est une erreur : le service refuse de démarrer plutôt que de
+    charger, par défaut, plus de modèles que la machine n'en tient.
+    """
+    raw = os.environ.get(SERVED_MODELS_ENV)
+    if raw is None:
+        return MODEL_NAMES
+    names = {name.strip() for name in raw.split(",") if name.strip()}
+    unknown = names - set(MODEL_NAMES)
+    if unknown or not names:
+        raise ValueError(
+            f"{SERVED_MODELS_ENV}={raw!r} : attendu un ou plusieurs noms parmi {', '.join(MODEL_NAMES)}"
+        )
+    return tuple(name for name in MODEL_NAMES if name in names)
+
+
 def artifacts_dir_from_env() -> Path:
     """Dossier des artefacts : `TAG_SUGGEST_ARTIFACTS_DIR`, sinon `lab1/artifacts`."""
     return Path(os.environ.get(ARTIFACTS_DIR_ENV) or ARTIFACTS_DIR)
@@ -88,14 +108,15 @@ class ModelUnavailable(Exception):
 
 
 class ModelRegistry:
-    """Les modèles chargés, par nom."""
+    """Les modèles chargés, par nom, et ceux qui doivent l'être (`served`) pour que le service soit prêt."""
 
-    def __init__(self, models: dict[str, LoadedModel] | None = None):
+    def __init__(self, models: dict[str, LoadedModel] | None = None, served: Sequence[str] = MODEL_NAMES):
         self.models = dict(models or {})
+        self.served = tuple(served)
 
     @property
     def missing(self) -> list[str]:
-        return [name for name in MODEL_NAMES if name not in self.models]
+        return [name for name in self.served if name not in self.models]
 
     @property
     def ready(self) -> bool:
@@ -153,7 +174,7 @@ def load_registry(
             continue
         models[name] = LoadedModel(suggester, revision, read_metrics(directory))
         logger.info("Modèle %s chargé (révision %s)", name, revision)
-    return ModelRegistry(models)
+    return ModelRegistry(models, served=model_names)
 
 
 def get_registry(request: Request) -> ModelRegistry:

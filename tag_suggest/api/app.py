@@ -17,7 +17,6 @@ from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, UploadFile
 
 from tag_suggest.api.batch import BatchTooLarge, InvalidBatchFile, check_title, read_titles
 from tag_suggest.api.deps import (
-    MODEL_NAMES,
     ModelRegistry,
     ModelUnavailable,
     artifacts_dir_from_env,
@@ -27,6 +26,7 @@ from tag_suggest.api.deps import (
     get_registry,
     load_registry,
     revision_from_env,
+    served_models_from_env,
 )
 from tag_suggest.api.schemas import (
     BatchResponse,
@@ -90,7 +90,7 @@ def suggest_for_batch(
     return BatchResponse(model=params.model, model_revision=revision, rows=rows)
 
 
-@router.get("/health", response_model=HealthResponse, summary="Santé : les deux modèles sont chargés")
+@router.get("/health", response_model=HealthResponse, summary="Santé : les modèles servis sont chargés")
 def health(registry: Registry) -> HealthResponse:
     if not registry.ready:
         raise HTTPException(status_code=503, detail=f"Modèles non chargés : {', '.join(registry.missing)}")
@@ -114,7 +114,9 @@ def create_app(load_models: bool = True) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if load_models:
-            app.state.registry = load_registry(artifacts_dir_from_env(), revision_from_env(), MODEL_NAMES)
+            app.state.registry = load_registry(
+                artifacts_dir_from_env(), revision_from_env(), served_models_from_env()
+            )
         yield
 
     app = FastAPI(

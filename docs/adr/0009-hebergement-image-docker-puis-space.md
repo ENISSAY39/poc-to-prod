@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: superseded by ADR-0014
 ---
 
 # Hébergement : une image Docker d'abord, l'hébergeur final tranché selon la réponse de l'enseignant

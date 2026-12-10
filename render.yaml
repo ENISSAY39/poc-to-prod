@@ -1,0 +1,19 @@
+# Service Render (ADR-0014) : à créer une fois depuis le dashboard (New + > Blueprint, ou
+# Web Service > Existing Image avec les mêmes réglages). Render ne construit rien : il tire
+# l'image publiée sur GHCR par .github/workflows/deploy.yml, qui déclenche aussi chaque
+# déploiement (deploy hook avec imgURL).
+services:
+  - type: web
+    name: tag-suggest
+    runtime: image
+    image:
+      url: ghcr.io/enissay39/tag-suggest:latest
+    plan: free # 512 Mo : le modèle classique seul (environ 240 Mo mesurés)
+    region: frankfurt
+    healthCheckPath: /api/health
+    autoDeploy: false # c'est le workflow Deploy qui déploie, après la CI
+    envVars:
+      - key: PORT # Nginx écoute sur 7860 (ADR-0010)
+        value: "7860"
+      - key: TAG_SUGGEST_MODELS # BERT et torch ne tiennent pas dans 512 Mo
+        value: classic

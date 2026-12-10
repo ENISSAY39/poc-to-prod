@@ -22,12 +22,21 @@ def get_client() -> TagSuggestClient:
     return TagSuggestClient()
 
 
-def suggestion_controls(prefix: str) -> dict:
+def served_models() -> list[str]:
+    """Les modèles que l'API sert (ADR-0014), dans l'ordre d'affichage ; les deux si l'API ne répond pas."""
+    try:
+        served = get_client().models()
+    except ApiError:
+        return list(MODEL_LABELS)
+    return [name for name in MODEL_LABELS if name in served] or list(MODEL_LABELS)
+
+
+def suggestion_controls(prefix: str, models: list[str]) -> dict:
     """Réglages communs aux deux onglets : modèle, k et seuil de score."""
     params = {}
     params["model"] = st.radio(
         "Modèle",
-        list(MODEL_LABELS),
+        models,
         format_func=MODEL_LABELS.get,
         key=f"{prefix}_model",
         horizontal=True,
@@ -73,20 +82,22 @@ def show_test_metrics() -> None:
             return
         table.index = [MODEL_LABELS.get(name, name) for name in table.index]
         st.dataframe(table.style.format("{:.3f}"), width="stretch")
-        st.caption("Mesurées sur le même test set pour les deux modèles.")
+        st.caption("Mesurées sur le même test set pour les deux modèles du lab.")
 
 
-def single_title_tab() -> None:
+def single_title_tab(served: list[str]) -> None:
     with st.form("single_title"):
         title = st.text_input(
             "Titre d'une question Stack Overflow", placeholder="How to declare a variable in python"
         )
-        params = suggestion_controls("single")
-        compare = st.checkbox("Comparer les deux modèles", help="Ignore le choix du modèle ci-dessus.")
+        params = suggestion_controls("single", served)
+        compare = len(served) > 1 and st.checkbox(
+            "Comparer les deux modèles", help="Ignore le choix du modèle ci-dessus."
+        )
         submitted = st.form_submit_button("Suggérer des tags", type="primary")
 
     if submitted:
-        models = list(MODEL_LABELS) if compare else [params["model"]]
+        models = served if compare else [params["model"]]
         columns = st.columns(len(models))
         try:
             for column, model in zip(columns, models, strict=True):
@@ -100,7 +111,7 @@ def single_title_tab() -> None:
     show_test_metrics()
 
 
-def file_tab() -> None:
+def file_tab(served: list[str]) -> None:
     st.write(
         "Envoie un fichier CSV avec une colonne `title` (UTF-8, séparateur `,` ou `;`, "
         "1 Mo et 1 000 lignes au plus). Les autres colonnes sont conservées dans le fichier de résultats."
@@ -112,7 +123,7 @@ def file_tab() -> None:
         mime="text/csv",
     )
     uploaded = st.file_uploader("Fichier CSV", type=["csv"])
-    params = suggestion_controls("file")
+    params = suggestion_controls("file", served)
 
     if st.button("Suggérer des tags pour le fichier", type="primary", disabled=uploaded is None):
         content = uploaded.getvalue()
@@ -157,8 +168,9 @@ st.set_page_config(page_title="Suggestion de tags Stack Overflow", page_icon=":l
 st.title("Suggestion de tags Stack Overflow")
 st.write("Propose les tags les plus probables pour le titre d'une question.")
 
+served = served_models()
 tab_single, tab_file = st.tabs(["Un titre", "Fichier"])
 with tab_single:
-    single_title_tab()
+    single_title_tab(served)
 with tab_file:
-    file_tab()
+    file_tab(served)

@@ -11,3 +11,5 @@ Le lab 1 a produit deux suggesteurs mesurés sur le même test set (ADR-0001, AD
 ## Consequences
 
 La route de santé ne répond 200 que lorsque les deux modèles sont chargés. Les deux modèles occupent la mémoire du conteneur en permanence. Chaque réponse indique le modèle et la révision des poids qui ont répondu. Si BERT dépasse un jour le modèle classique sur les métriques, changer le défaut est un changement de contrat de l'API (ADR-0011).
+
+Amendée par l'ADR-0014 : les modèles servis se règlent par `TAG_SUGGEST_MODELS` (les deux par défaut) et la santé ne demande que ceux-là. Le déploiement public sur Render gratuit ne sert que le modèle classique.

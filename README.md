@@ -171,7 +171,7 @@ One-time setup, by the repository owner (the code never creates the repo):
 
 ### API
 
-FastAPI service that suggests tags for a title (title only, see ADR-0004; contract in ADR-0011). Both models are loaded at startup from `lab1/artifacts/<model>/`; startup does not fail if an artifact cannot be loaded, the failure is logged and `/api/health` answers 503.
+FastAPI service that suggests tags for a title (title only, see ADR-0004; contract in ADR-0011). The served models (both by default, see `TAG_SUGGEST_MODELS`) are loaded at startup from `lab1/artifacts/<model>/`; startup does not fail if an artifact cannot be loaded, the failure is logged and `/api/health` answers 503. A model that is not served answers 503 "Modèle non chargé".
 
 ```bash
 uv run tag-suggest-api                                  # http://127.0.0.1:8000 (env HOST, PORT)
@@ -204,7 +204,7 @@ curl -X POST http://127.0.0.1:8000/api/suggestions/batch -F "file=@titles.csv" -
 
 The `/api` prefix is part of the routes themselves (router with `prefix="/api"`, docs on `/api/docs`), not a `root_path`: a reverse proxy such as Nginx forwards `/api/...` unchanged, and the same URLs work with `uvicorn` alone.
 
-Configuration (environment variables): `TAG_SUGGEST_ARTIFACTS_DIR` (artifacts folder, default `lab1/artifacts`), `TAG_SUGGEST_MODEL_REVISION` (revision reported in responses, default `local`), and for the batch `TAG_SUGGEST_BATCH_MAX_BYTES` (default 1000000), `TAG_SUGGEST_BATCH_MAX_ROWS` (default 1000) and `TAG_SUGGEST_CHUNK_SIZE` (number of titles passed to `suggest()` at a time, default 64; a *chunk* is this internal split, not a Batch). An invalid value is ignored (default used). No authentication, rate limiting or CORS.
+Configuration (environment variables): `TAG_SUGGEST_MODELS` (served models, `classic`, `bert` or `classic,bert`; default both; an unknown name stops the startup, ADR-0014), `TAG_SUGGEST_ARTIFACTS_DIR` (artifacts folder, default `lab1/artifacts`), `TAG_SUGGEST_MODEL_REVISION` (revision reported in responses, default `local`), and for the batch `TAG_SUGGEST_BATCH_MAX_BYTES` (default 1000000), `TAG_SUGGEST_BATCH_MAX_ROWS` (default 1000) and `TAG_SUGGEST_CHUNK_SIZE` (number of titles passed to `suggest()` at a time, default 64; a *chunk* is this internal split, not a Batch). An invalid value is ignored (default used). No authentication, rate limiting or CORS.
 
 Tests: `uv run pytest -m "not integration"` runs the API tests (`tests/test_api.py`, `tests/test_api_batch.py`) with fake suggesters (no weights, no torch); `uv run pytest -m integration` uses the real classic artifact.
 
@@ -219,7 +219,7 @@ uv run streamlit run tag_suggest/ui/app.py          # terminal 2: http://localho
 
 The API address comes from the `TAG_SUGGEST_API_URL` environment variable (default `http://localhost:8000`; in the Docker image, an internal address that does not go through Nginx).
 
-- **"Un titre" tab**: title, model (classic by default, or BERT), `k` (1 to 10, 3 by default) and minimum score; the "compare the two models" option shows both suggestions side by side; the test metrics of each model come from `GET /api/models`.
+- **"Un titre" tab**: title, model (classic by default, or BERT; only the models listed by `GET /api/models` are offered, and the comparison only when both are served), `k` (1 to 10, 3 by default) and minimum score; the "compare the two models" option shows both suggestions side by side; the test metrics of each model come from `GET /api/models`.
 - **"Fichier" tab**: upload a CSV with a `title` column, see the results table and download them as a CSV that keeps the columns of the original file (matched by row number) plus `suggested_tags`, `suggested_scores` and `error`. A sample file with the test-set titles can be downloaded.
 - API errors are shown as messages: 422 with the readable validation detail, 413 (file too large), API unreachable.
 
@@ -264,3 +264,24 @@ The Nginx limit (`client_max_body_size 2m`) is above the API batch limit (1 MB b
 - job `image`: Docker build with Buildx and layer cache (`type=gha`, nothing is pushed), then `scripts/smoke_test.sh` on the built image. The weights layer only depends on `models.lock.json`, so BERT is downloaded again only when the pinned revision changes.
 
 The integration test and the image need the weights on the Hub. While `revision` is `null` in `models.lock.json` (see "Model weights on the Hub"), a first job `pin` reports `aucune révision épinglée : intégration et image sautées` as a warning, and both are skipped instead of failing. They run, and must pass, as soon as a revision is pinned.
+
+### Deployment
+
+The public service runs on **Render**, free plan, with the classic model only (ADR-0014: both models need about 565 MB, the free plan has 512 MB; classic alone uses about 240 MB). Render does not build anything: `.github/workflows/deploy.yml` builds the image with the same Dockerfile as the CI, pushes it to GHCR (`ghcr.io/enissay39/tag-suggest:<sha>` and `:latest`), triggers the Render deploy hook with `imgURL=<image>:<sha>`, waits for the deploy to be `live` through the Render API, then checks `/api/health` on the public URL and that the served revision is the pinned one.
+
+It runs after a green CI on a push to `main`, or by hand (Actions > Deploy > Run workflow). Without a pinned revision it does nothing; without the Render settings below it pushes the image and skips the deploy with a warning. The service settings are in `render.yaml` (free plan, Frankfurt, health check `/api/health`, `PORT=7860`, `TAG_SUGGEST_MODELS=classic`). The free service sleeps after 15 minutes without traffic; the next request waits about a minute.
+
+One-time setup, by the repository owner:
+
+1. run the Deploy workflow once, so that the GHCR package exists, then make it public (GitHub profile > Packages > `tag-suggest` > Package settings > Change visibility);
+2. on Render, create the service from `render.yaml` (New > Blueprint) or by hand (New > Web Service > Existing Image `ghcr.io/enissay39/tag-suggest:latest`, same settings);
+3. store the settings in GitHub: secrets `RENDER_DEPLOY_HOOK` (service Settings > Deploy Hook) and `RENDER_API_KEY` (Account Settings > API Keys), variables `RENDER_SERVICE_ID` (`srv-...`) and `RENDER_URL` (`https://....onrender.com`, no trailing slash):
+
+```bash
+gh secret set RENDER_DEPLOY_HOOK      # the value is typed, not shown
+gh secret set RENDER_API_KEY
+gh variable set RENDER_SERVICE_ID --body srv-...
+gh variable set RENDER_URL --body https://tag-suggest-xxxx.onrender.com
+```
+
+To serve both models online, switch the service to the Standard plan (2 GB) and set `TAG_SUGGEST_MODELS=classic,bert`.
