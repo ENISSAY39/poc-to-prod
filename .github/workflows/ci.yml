@@ -56,7 +56,7 @@ jobs:
         with:
           lfs: false
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2 # setup-uv ne publie pas de tag majeur v10
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
