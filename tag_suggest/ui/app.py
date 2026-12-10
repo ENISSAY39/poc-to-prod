@@ -2,7 +2,9 @@
 
 Lancement : `uv run streamlit run tag_suggest/ui/app.py`. L'interface n'appelle que l'API HTTP
 (adresse dans `TAG_SUGGEST_API_URL`, `http://localhost:8000` par défaut) et n'importe jamais les
-modèles (ADR-0006). Les appels réseau sont dans `client.py`, la logique pure dans `results.py`.
+modèles (ADR-0006). Les appels réseau sont dans `client.py`, la logique pure dans `results.py` et
+`mode.py`. Un interrupteur de la barre latérale choisit entre le mode utilisateur (défaut : un titre,
+3 tags) et le mode développeur (interface complète), voir l'ADR-0015.
 """
 
 from pathlib import Path
@@ -11,10 +13,21 @@ import pandas as pd
 import streamlit as st
 
 from tag_suggest.ui.client import ApiError, TagSuggestClient
+from tag_suggest.ui.mode import (
+    DEVELOPER,
+    URL_PARAMETER,
+    USER,
+    USER_MODE_K,
+    USER_MODE_MIN_SCORE,
+    mode_from_url,
+    url_value,
+    user_mode_model,
+)
 from tag_suggest.ui.results import merge_batch_results, metrics_table
 
 MODEL_LABELS = {"classic": "Classique (TF-IDF + régression logistique)", "bert": "BERT (fine-tuné)"}
 SAMPLE_PATH = Path(__file__).parent / "sample_titles.csv"
+MODE_KEY = "developer_mode"
 
 
 @st.cache_resource
@@ -53,7 +66,7 @@ def show_api_error(error: ApiError) -> None:
     st.error(str(error))
 
 
-def show_suggestion(result: dict) -> None:
+def show_suggestion(result: dict, *, developer: bool = True) -> None:
     tags = result["tags"]
     if tags:
         table = pd.DataFrame(tags).rename(columns={"tag": "Tag", "score": "Score"})
@@ -65,9 +78,12 @@ def show_suggestion(result: dict) -> None:
                 "Score": st.column_config.ProgressColumn(min_value=0.0, max_value=1.0, format="%.3f")
             },
         )
-    else:
+    elif developer:
         st.info("Aucun tag ne dépasse le score minimum. Baisse le seuil pour en voir.")
-    st.caption(f"Révision des poids : {result['model_revision']}")
+    else:
+        st.info("Aucun tag à suggérer pour ce titre.")
+    if developer:
+        st.caption(f"Révision des poids : {result['model_revision']}")
 
 
 def show_test_metrics() -> None:
@@ -83,6 +99,25 @@ def show_test_metrics() -> None:
         table.index = [MODEL_LABELS.get(name, name) for name in table.index]
         st.dataframe(table.style.format("{:.3f}"), width="stretch")
         st.caption("Mesurées sur le même test set pour les deux modèles du lab.")
+
+
+def user_page(served: list[str]) -> None:
+    """Mode utilisateur : un titre, 3 tags avec leur score. Rien d'autre."""
+    with st.form("user_title"):
+        title = st.text_input(
+            "Titre d'une question Stack Overflow", placeholder="How to declare a variable in python"
+        )
+        submitted = st.form_submit_button("Suggérer des tags", type="primary")
+
+    if submitted:
+        try:
+            result = get_client().suggest(
+                title, model=user_mode_model(served), k=USER_MODE_K, min_score=USER_MODE_MIN_SCORE
+            )
+        except ApiError as error:
+            show_api_error(error)
+        else:
+            show_suggestion(result, developer=False)
 
 
 def single_title_tab(served: list[str]) -> None:
@@ -164,13 +199,42 @@ def file_tab(served: list[str]) -> None:
     )
 
 
+def developer_page(served: list[str]) -> None:
+    """Mode développeur : modèle, k, seuil, comparaison, métriques, révision et onglet Fichier."""
+    tab_single, tab_file = st.tabs(["Un titre", "Fichier"])
+    with tab_single:
+        single_title_tab(served)
+    with tab_file:
+        file_tab(served)
+
+
+def mode_switch() -> str:
+    """Interrupteur de la barre latérale. Le choix vit dans `st.session_state` et dans l'URL."""
+    if MODE_KEY not in st.session_state:
+        st.session_state[MODE_KEY] = mode_from_url(st.query_params.get(URL_PARAMETER)) == DEVELOPER
+    developer = st.sidebar.toggle(
+        "Mode développeur",
+        key=MODE_KEY,
+        help="Affiche le choix du modèle, du nombre de tags et du score minimum, "
+        "la comparaison, les métriques de test et l'envoi d'un fichier.",
+    )
+    mode = DEVELOPER if developer else USER
+    value = url_value(mode)
+    if value is None:
+        if URL_PARAMETER in st.query_params:
+            del st.query_params[URL_PARAMETER]
+    elif st.query_params.get(URL_PARAMETER) != value:
+        st.query_params[URL_PARAMETER] = value
+    return mode
+
+
 st.set_page_config(page_title="Suggestion de tags Stack Overflow", page_icon=":label:")
+mode = mode_switch()
 st.title("Suggestion de tags Stack Overflow")
 st.write("Propose les tags les plus probables pour le titre d'une question.")
 
 served = served_models()
-tab_single, tab_file = st.tabs(["Un titre", "Fichier"])
-with tab_single:
-    single_title_tab(served)
-with tab_file:
-    file_tab(served)
+if mode == DEVELOPER:
+    developer_page(served)
+else:
+    user_page(served)
