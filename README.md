@@ -196,7 +196,7 @@ Batch file format:
 - UTF-8 with or without BOM; the separator (`,` or `;`, so Excel exports in French work) is detected on the header line only; a title containing a comma goes between double quotes.
 - A `title` column is required; other columns are ignored. Values are read as plain text: a title such as `NA` or `null` stays a title.
 - A title that is empty or longer than 150 characters (after trimming, as for a single title) is an error on its row (`error` is set, `tags` is empty); the other rows are processed. Blank lines count as rows with an empty title, except at the end of the file.
-- 413 above 1 MB (1,000,000 bytes) or 1,000 data rows; 422 if the file is empty, not UTF-8 or has no `title` column (the `detail` says which). The lab CSV (`lab1/stackoverflow_posts.csv`, about 10,000 rows) is refused on purpose.
+- 413 above 1 MB (1,000,000 bytes) or 1,000 data rows; 422 if the file is empty (a file with only the header row is valid: 200 with no rows), not UTF-8 or has no `title` column (the `detail` says which). The lab CSV (`lab1/stackoverflow_posts.csv`, about 10,000 rows) is refused on purpose.
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/suggestions/batch -F "file=@titles.csv" -F "model=classic" -F "k=3" -F "min_score=0.1"
