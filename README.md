@@ -7,6 +7,8 @@ Labs for the *poc-to-prod* course, one folder per lab.
 
 ## Lab 1: Stack Overflow tag suggestion
 
+**Live demo**: <https://tag-suggest.onrender.com> (API docs: <https://tag-suggest.onrender.com/api/docs>). It serves the classic model only, on Render's free plan: after a period of inactivity, the first request can take a minute or so.
+
 Given the **title** of a Stack Overflow question, the model suggests the **3 most likely tags**, each with a score. The lab compares two NLP models:
 
 | | Model | Kind |
