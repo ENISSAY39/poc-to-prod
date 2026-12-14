@@ -50,6 +50,7 @@ def test_single_title_uses_the_classic_model_with_k_3_by_default(api):
 
 def test_compare_asks_both_models_for_the_same_title(api):
     app = run_app()
+    app.toggle[0].set_value(True).run()  # developer mode: the settings are hidden by default
     app.text_input[0].set_value("python list")
     app.checkbox[0].check()
     app.button[0].click().run()
