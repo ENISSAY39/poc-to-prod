@@ -64,7 +64,7 @@ L'entraînement de nouveaux modèles sur des données plus nombreuses ou plus r�
 _Avoid_: mise à jour du modèle, retraining
 
 **Dataset**:
-Les posts préparés pour le réentraînement : entraînement, validation et test historique, dans le vocabulaire de tags actuel, sans doublon. Sa révision est une empreinte de son contenu, notée dans le manifeste des artefacts entraînés dessus.
+Les posts préparés pour le réentraînement : entraînement, validation et test historique, dans le vocabulaire de tags actuel, sans doublon. Sa révision est une empreinte de son contenu, notée dans le manifeste des artefacts entraînés dessus ; il est publié dans un dataset privé du HF Hub, dont le commit épinglé dans `models.lock.json` désigne les fichiers à télécharger.
 _Avoid_: corpus, jeu de données
 
 **Test historique**:
