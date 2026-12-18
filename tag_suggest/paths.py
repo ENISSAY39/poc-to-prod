@@ -9,7 +9,10 @@ ARTIFACTS_DIR = LAB1_DIR / "artifacts"
 CHECKPOINTS_DIR = REPO_ROOT / "checkpoints"  # ignoré par Git et jamais déployé (ADR-0008)
 DATA_DIR = REPO_ROOT / "data"  # données préparées, hors Git (ADR-0016)
 DATASET_DIR = DATA_DIR / "dataset"
+RETRAIN_DIR = DATA_DIR / "retrain"  # modèles publiés téléchargés et nouveaux artefacts du réentraînement
 STACKEXCHANGE_DIR = DATA_DIR / "stackexchange"  # cache de la collecte par l'API Stack Exchange
 # Test récent figé : hors de `dataset/`, pour survivre à une nouvelle préparation.
 RECENT_TEST_FILE = DATA_DIR / "recent_test.jsonl"
 TEACHER_CSV = REPO_ROOT / "data-prof" / "stackoverflow_questions.csv"  # hors Git : fichier de l'enseignant
+# Historique des métriques de chaque réentraînement, versionné (ADR-0016) : donc ni sous data/ ni sous lab1/.
+HISTORY_FILE = REPO_ROOT / "metrics-history.jsonl"
