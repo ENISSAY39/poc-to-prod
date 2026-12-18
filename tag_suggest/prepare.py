@@ -5,7 +5,11 @@ Ce module ne dépend d'aucun modèle (ni torch ni scikit-learn) : il lit les sou
 et découpe en entraînement et validation.
 
 Format commun : un post par ligne, colonnes `post_id` (entier), `date` (ISO 8601 ou absente),
-`title`, `tags` (liste) et `source` (`lab1`, `teacher`, plus tard l'API Stack Exchange).
+`title`, `tags` (liste) et `source` (`lab1`, `teacher`, `api` : l'API Stack Exchange).
+
+Deux test sets figés, jamais utilisés à l'entraînement ni à la validation : le test historique
+(les posts du test set du premier entraînement, désignés par leurs identifiants) et le test récent
+(des posts récents de l'API, tirés une fois par `tag-suggest-collect`, désignés par leurs identifiants).
 """
 
 from __future__ import annotations
@@ -15,21 +19,29 @@ import json
 import re
 import unicodedata
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from tag_suggest import data
+from tag_suggest import data, stackexchange
 
 COLUMNS = ["post_id", "date", "title", "tags", "source"]
 
 # Un dataset préparé est un dossier : une partie par fichier JSON Lines (un post par ligne) et un
-# `dataset.json` qui décrit l'ensemble. Le test récent (API) s'y ajoutera sans changer le format.
-PART_FILES = {"train": "train.jsonl", "val": "validation.jsonl", "test": "test_historical.jsonl"}
+# `dataset.json` qui décrit l'ensemble.
+PART_FILES = {
+    "train": "train.jsonl",
+    "val": "validation.jsonl",
+    "test": "test_historical.jsonl",
+    "recent": "test_recent.jsonl",
+}
 MANIFEST_FILE = "dataset.json"
-FORMAT_VERSION = 1
+# Version 2 : ajoute le test récent (toujours écrit, vide si la collecte n'a pas eu lieu). Un dataset
+# de version 1, préparé avant, reste lisible : sans test récent, avec la même révision qu'avant.
+FORMAT_VERSION = 2
+PARTS_BY_VERSION = {1: ("train", "val", "test"), 2: tuple(PART_FILES)}
 
 
 DEFAULT_VAL_FRACTION = 0.1  # part de la validation dans ce qui reste une fois le test historique retiré
@@ -43,13 +55,15 @@ class PrepareError(Exception):
 class PreparedDataset(data.Dataset):
     """Un `data.Dataset` dont `test` est le test historique figé, avec sa provenance.
 
-    `seed` est la graine du découpage entraînement / validation. `report` compte ce que la
-    préparation a lu et écarté (aucun contenu de post).
+    `recent` est le test récent figé (vide pour un dataset préparé sans collecte). `seed` est la
+    graine du découpage entraînement / validation. `report` compte ce que la préparation a lu et
+    écarté (aucun contenu de post).
     """
 
     seed: int
     report: dict
     revision: str  # empreinte du contenu (`sha256:...`), notée dans le manifeste des artefacts
+    recent: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=COLUMNS))
 
 
 def normalize_title(title: str) -> str:
@@ -112,38 +126,66 @@ def read_teacher_csv(path: str | Path) -> pd.DataFrame:
     )
 
 
+def _from_records(records: list[dict], source: str) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "post_id": pd.Series([record["post_id"] for record in records], dtype="int64"),
+            "date": [record["date"] for record in records],
+            "title": [record["title"] for record in records],
+            "tags": [list(record["tags"]) for record in records],
+            "source": source,
+        },
+        columns=COLUMNS,
+    )
+
+
+def read_api_posts(cache_dir: str | Path) -> pd.DataFrame:
+    """Lit les posts collectés par `tag-suggest-collect` (cache `pages.jsonl`) dans le format commun.
+
+    Un dossier sans cache donne aucun post : la collecte est facultative.
+    """
+    try:
+        records = stackexchange.read_posts(cache_dir)
+        return _from_records(records, "api")
+    except (stackexchange.CollectError, OSError, KeyError, TypeError) as error:
+        raise PrepareError(f"cache de collecte illisible : {error}") from None
+
+
+def read_recent_test(path: str | Path) -> pd.DataFrame:
+    """Lit le test récent figé (`data/recent_test.jsonl`) dans le format commun."""
+    try:
+        return _from_records(stackexchange.read_recent_test(path), "api")
+    except (stackexchange.CollectError, KeyError, TypeError) as error:
+        raise PrepareError(f"{path} est illisible : {error}") from None
+
+
 def prepare_dataset(
     posts: pd.DataFrame,
     vocabulary: Sequence[str],
     historical_test_ids: Collection[int],
     seed: int = data.DEFAULT_SEED,
     val_fraction: float = DEFAULT_VAL_FRACTION,
+    recent_test_ids: Collection[int] = (),
 ) -> PreparedDataset:
     """Prépare le dataset à partir de posts au format commun (toutes sources concaténées).
 
     Les tags hors vocabulaire sont retirés et les posts qui n'en gardent aucun sont exclus. Le
-    test historique est formé exactement des posts de `historical_test_ids`. Le reste est
-    dédoublonné (par identifiant, puis par titre normalisé, le premier gagne ; un post qui
-    reprend l'identifiant ou le titre d'un post du test historique est retiré) puis découpé en
-    entraînement et validation, de façon reproductible à graine fixée.
+    test historique est formé exactement des posts de `historical_test_ids`, le test récent de ceux
+    de `recent_test_ids` (le premier exemplaire d'un identifiant gagne). Le reste est dédoublonné
+    (par identifiant, puis par titre normalisé, le premier gagne ; un post qui reprend l'identifiant
+    ou le titre d'un post d'un test set est retiré : le test set garde le sien, quelle que soit sa
+    source) puis découpé en entraînement et validation, de façon reproductible à graine fixée.
     """
     vocabulary = list(vocabulary)
     restricted = data.restrict_to_vocabulary(posts, vocabulary)
 
-    wanted = {int(post_id) for post_id in historical_test_ids}
-    in_test = restricted["post_id"].isin(wanted)
-    test = restricted[in_test].drop_duplicates("post_id").sort_values("post_id").reset_index(drop=True)
-    missing = wanted - set(test["post_id"])
-    if missing:
-        raise PrepareError(
-            f"{len(missing)} post(s) du test historique sont introuvables parmi les sources "
-            f"(ou sans tag du vocabulaire), par exemple {sorted(missing)[:5]}"
-        )
+    historical, in_historical = _pick(restricted, historical_test_ids, "historique")
+    recent, in_recent = _pick(restricted, recent_test_ids, "récent")
 
-    rest = restricted[~in_test]
+    rest = restricted[~in_historical & ~in_recent]
     n_rest = len(rest)
     titles = rest["title"].map(normalize_title)
-    test_titles = set(test["title"].map(normalize_title))
+    test_titles = set(historical["title"].map(normalize_title)) | set(recent["title"].map(normalize_title))
     keep = ~rest["post_id"].duplicated() & ~titles.duplicated() & ~titles.isin(test_titles)
     rest = rest[keep].sort_values("post_id").reset_index(drop=True)
 
@@ -152,7 +194,7 @@ def prepare_dataset(
     val = rest.iloc[order[:n_val]].reset_index(drop=True)
     train = rest.iloc[order[n_val:]].reset_index(drop=True)
 
-    parts = {"train": train, "val": val, "test": test}
+    parts = {"train": train, "val": val, "test": historical, "recent": recent}
     return PreparedDataset(
         **parts,
         vocabulary=vocabulary,
@@ -165,6 +207,20 @@ def prepare_dataset(
         },
         revision=_revision({name: _serialize(part) for name, part in parts.items()}, vocabulary),
     )
+
+
+def _pick(restricted: pd.DataFrame, ids: Collection[int], name: str) -> tuple[pd.DataFrame, pd.Series]:
+    """Les posts d'un test set (exactement `ids`) et le masque de leurs exemplaires dans `restricted`."""
+    wanted = {int(post_id) for post_id in ids}
+    mask = restricted["post_id"].isin(wanted)
+    picked = restricted[mask].drop_duplicates("post_id").sort_values("post_id").reset_index(drop=True)
+    missing = wanted - set(picked["post_id"])
+    if missing:
+        raise PrepareError(
+            f"{len(missing)} post(s) du test {name} sont introuvables parmi les sources "
+            f"(ou sans tag du vocabulaire), par exemple {sorted(missing)[:5]}"
+        )
+    return picked, mask
 
 
 def _serialize(posts: pd.DataFrame) -> bytes:
@@ -183,11 +239,15 @@ def _serialize(posts: pd.DataFrame) -> bytes:
 
 
 def _revision(serialized: dict[str, bytes], vocabulary: Sequence[str]) -> str:
-    """Empreinte des fichiers de chaque partie et du vocabulaire (pas du reste de `dataset.json`)."""
+    """Empreinte des fichiers de chaque partie et du vocabulaire (pas du reste de `dataset.json`).
+
+    Les parties sont celles du format du dataset : la révision d'un dataset de version 1 (sans test
+    récent) ne change donc pas.
+    """
     digest = hashlib.sha256()
-    for name in PART_FILES:
+    for name, content in serialized.items():
         digest.update(f"{name}\0".encode())
-        digest.update(serialized[name])
+        digest.update(content)
         digest.update(b"\0")
     digest.update(json.dumps(list(vocabulary), ensure_ascii=False).encode("utf-8"))
     return f"sha256:{digest.hexdigest()}"
@@ -219,12 +279,13 @@ def read_dataset(directory: str | Path) -> PreparedDataset:
     manifest_path = directory / MANIFEST_FILE
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest["format_version"] != FORMAT_VERSION:
+        version = manifest["format_version"]
+        if version not in PARTS_BY_VERSION:
             raise PrepareError(
-                f"{manifest_path} : version de format {manifest['format_version']!r} inconnue "
-                f"(ce code lit la version {FORMAT_VERSION})"
+                f"{manifest_path} : version de format {version!r} inconnue "
+                f"(ce code lit les versions {', '.join(map(str, PARTS_BY_VERSION))})"
             )
-        serialized = {name: (directory / filename).read_bytes() for name, filename in PART_FILES.items()}
+        serialized = {name: (directory / PART_FILES[name]).read_bytes() for name in PARTS_BY_VERSION[version]}
     except FileNotFoundError as error:
         raise PrepareError(
             f"{error.filename} est absent : {directory} n'est pas un dataset préparé "

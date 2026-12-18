@@ -31,7 +31,15 @@ def sources(tmp_path):
     reference = tmp_path / "reference"
     write_manifest(reference, "classic", MANIFEST_VOCABULARY, [])
     (reference / "test_post_ids.json").write_text(json.dumps(HISTORICAL), encoding="utf-8")
-    return {"lab1": lab1, "teacher": teacher, "reference": reference, "output": tmp_path / "dataset"}
+    return {
+        "lab1": lab1,
+        "teacher": teacher,
+        "reference": reference,
+        "output": tmp_path / "dataset",
+        # Ni cache de collecte ni test récent par défaut : le test ne doit jamais lire `data/` du repo.
+        "cache": tmp_path / "stackexchange",
+        "recent": tmp_path / "recent_test.jsonl",
+    }
 
 
 def run(sources, *extra):
@@ -41,6 +49,8 @@ def run(sources, *extra):
             "--teacher-csv", str(sources["teacher"]),
             "--reference", str(sources["reference"]),
             "--output", str(sources["output"]),
+            "--api-cache", str(sources["cache"]),
+            "--recent-test", str(sources["recent"]),
             *extra,
         ]
     )  # fmt: skip
@@ -96,6 +106,105 @@ def test_a_historical_test_post_missing_from_the_sources_stops_the_preparation(s
     with pytest.raises(SystemExit, match="test historique"):
         run(sources)
     assert not sources["output"].exists()  # rien d'écrit à moitié
+
+
+def api_post(post_id, title, tags, date="2024-05-06T07:08:09Z"):
+    return {"post_id": post_id, "date": date, "title": title, "tags": tags}
+
+
+def write_api_sources(sources, cached, recent):
+    """Un cache de collecte (`pages.jsonl`) et un test récent figé (`recent_test.jsonl`)."""
+    sources["cache"].mkdir()
+    lines = [json.dumps({"request": f"y2020:{i}", "posts": [post]}) + "\n" for i, post in enumerate(cached)]
+    (sources["cache"] / "pages.jsonl").write_bytes("".join(lines).encode("utf-8"))
+    lines = [json.dumps(post) + "\n" for post in recent]
+    sources["recent"].write_bytes("".join(lines).encode("utf-8"))
+
+
+RECENT = [
+    api_post(9001, "A recent question one", ["python"]),
+    api_post(9002, "A recent question two", ["c#"]),
+]
+
+
+def test_the_api_posts_join_the_training_and_the_recent_test_is_a_part_of_its_own(sources, capsys):
+    cached = [
+        *RECENT,  # les posts du test récent sont aussi dans le cache : ils n'y sont qu'une fois
+        api_post(9100, "An api title for training", ["java"]),
+        api_post(9101, "Teacher title 2", ["python"]),  # même titre qu'un post de l'enseignant
+        api_post(9102, "Only a tag out of the vocabulary", ["rust"]),
+    ]
+    write_api_sources(sources, cached, RECENT)
+
+    dataset = run(sources)
+
+    assert sorted(dataset.recent["post_id"]) == [9001, 9002]
+    assert set(dataset.recent["source"]) == {"api"}
+    assert dataset.recent["date"].tolist() == ["2024-05-06T07:08:09Z"] * 2
+    rest = pd.concat([dataset.train, dataset.val])
+    assert not set(rest["post_id"]) & {9001, 9002}  # absents de l'entraînement et de la validation
+    assert 9100 in set(rest["post_id"]) and 9102 not in set(rest["post_id"])
+    api_rest = rest[rest["source"] == "api"]
+    # 9101 reprend un titre de l'enseignant : c'est le post de l'enseignant qui reste.
+    assert sorted(api_rest["post_id"]) == [9100]
+    assert sorted(dataset.test["post_id"]) == HISTORICAL  # le test historique ne bouge pas
+    out = capsys.readouterr().out
+    assert "test récent : 2 posts" in out
+
+
+def test_a_teacher_copy_of_a_recent_test_post_is_removed_from_the_training(sources):
+    # Le fichier de l'enseignant contient « Teacher title 0 » : le même titre, normalisé, est au test récent.
+    recent = [api_post(9001, "  teacher TITLE 0 ", ["python"])]
+    write_api_sources(sources, recent, recent)
+
+    dataset = run(sources)
+
+    assert dataset.recent["post_id"].tolist() == [9001]
+    rest = pd.concat([dataset.train, dataset.val])
+    assert "Teacher title 0" not in rest["title"].tolist()
+    assert len(rest) == 17 + 4  # les 5 posts de l'enseignant moins la copie, sans le doublon avec le lab 1
+
+
+def test_without_collection_the_dataset_has_no_recent_test_and_says_how_to_get_one(sources, capsys):
+    dataset = run(sources)
+
+    assert dataset.recent.empty
+    assert "tag-suggest-collect" in capsys.readouterr().out
+
+
+def test_a_recent_test_post_without_tag_of_the_vocabulary_stops_the_preparation(sources):
+    write_api_sources(sources, [], [api_post(9001, "Out of vocabulary", ["rust"])])
+
+    with pytest.raises(SystemExit, match="test récent"):
+        run(sources)
+    assert not sources["output"].exists()
+
+
+def test_a_damaged_recent_test_stops_the_preparation(sources):
+    sources["recent"].write_bytes(b'{"post_id": 9001, "da')
+
+    with pytest.raises(SystemExit, match="recent_test.jsonl"):
+        run(sources)
+
+
+def test_preparing_again_after_a_new_collection_does_not_change_the_recent_test(sources):
+    write_api_sources(sources, [*RECENT, api_post(9100, "First api title", ["java"])], RECENT)
+    frozen = sources["recent"].read_bytes()
+    first = run(sources)
+
+    # Une nouvelle collecte apporte d'autres posts, récents compris.
+    june = "2024-06-01T00:00:00Z"
+    more = [api_post(9200 + i, f"A newer api title {i}", ["python"], june) for i in range(5)]
+    lines = "".join(json.dumps({"request": f"r:{i}", "posts": [post]}) + "\n" for i, post in enumerate(more))
+    with (sources["cache"] / "pages.jsonl").open("ab") as file:
+        file.write(lines.encode("utf-8"))
+    second = run(sources)
+
+    assert sources["recent"].read_bytes() == frozen
+    pd.testing.assert_frame_equal(second.recent, first.recent)
+    assert sorted(second.recent["post_id"]) == [9001, 9002]
+    # Les nouveaux posts, même récents, servent à l'entraînement.
+    assert {9200, 9204} <= set(pd.concat([second.train, second.val])["post_id"])
 
 
 def test_preparing_does_not_import_the_models():

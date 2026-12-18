@@ -50,7 +50,8 @@ The full specification is in [`lab1/task`](lab1/task), the model choices in [`do
 tag_suggest/              the single Python package (ADR-0006)
   data.py                 CSV loading, grouping by post, top-K tag vocabulary, split
   metrics.py              precision@k, recall@k, micro and macro F1
-  prepare.py              retraining dataset: sources -> common format -> train / validation / historical test (ADR-0016)
+  prepare.py              retraining dataset: sources -> common format -> train / validation / historical and recent tests (ADR-0016)
+  stackexchange.py        collection of posts through the Stack Exchange API (resumable, frozen recent test)
   paths.py                default paths (CSV, artifacts, dataset), relative to the repository root
   hub.py                  publish / download the artifacts on the HF Hub (ADR-0003)
   models/
@@ -61,6 +62,7 @@ tag_suggest/              the single Python package (ADR-0006)
   cli/
     train.py              tag-suggest-train: training, test evaluation, saving
     prepare.py            tag-suggest-prepare: builds the retraining dataset in data/dataset/
+    collect.py            tag-suggest-collect: collects posts from the Stack Exchange API, freezes the recent test
     predict.py            tag-suggest-predict: tag suggestion for one title
   api/
     app.py                FastAPI app (create_app, routes under /api), tag-suggest-api command
@@ -127,17 +129,28 @@ uv run tag-suggest-predict --model bert "How to declare a variable in python"
 - `metrics.json`: the test metrics and the selected hyperparameters;
 - `test_post_ids.json`: the test-set posts, to check that both models are evaluated on the same posts.
 
+#### Collecting posts from the Stack Exchange API
+
+`tag-suggest-collect` adds recent posts to the retraining data (ADR-0016). Each request asks the API for the 100 first questions posted after a given moment; the moments are spread over each year since 2010 (a golden-ratio sequence, so any series of requests stays evenly spread), every year gets the same number of requests, and `--target` (about 50 000 by default, rounded to a page of 100 per year) can be changed at any time without redoing the first requests. Only the identifier, the date, the title (HTML entities decoded) and the tags are kept, in `data/stackexchange/pages.jsonl`: nothing about the authors.
+
+```bash
+export STACKEXCHANGE_KEY=...        # free key from stackapps.com: 10,000 requests per day; never written to disk or to logs
+uv run tag-suggest-collect          # without a key it works too, with the API's 300 requests per day
+```
+
+The command waits for the `backoff` the API asks for (also when the command is run again right after). When the quota is used up, or after a network failure or Ctrl-C, run the same command again: requests already made are not made again. The **recent test** is drawn first, once: 2 000 posts of the last 12 months that carry one of the 50 current tags (the vocabulary of the reference artifact, as in `tag-suggest-prepare`), written to `data/recent_test.jsonl` when all its requests are done. That file is never modified by a new collection nor by a new preparation; delete it only to start a new reference on purpose.
+
 #### Training on a prepared dataset
 
-`tag-suggest-prepare` builds the dataset for retraining (ADR-0016) from the lab CSV and the teacher's file (`data-prof/stackoverflow_questions.csv`, wide format, `;`, BOM, no identifier; not in Git). Both are converted to one common format (identifier, date, title, tags, source); a post without identifier gets a stable negative one derived from its normalized title, so it can never collide with a Stack Overflow `post_id`. Duplicates (same identifier or same normalized title) are removed, tags are restricted to the 50 current tags (taken from the manifest of the published artifact), and the historical test (the 386 ids of its `test_post_ids.json`) is set aside: no other post can be a copy of it. The rest is split into train and validation with a fixed seed.
+`tag-suggest-prepare` builds the dataset for retraining (ADR-0016) from the lab CSV, the teacher's file (`data-prof/stackoverflow_questions.csv`, wide format, `;`, BOM, no identifier; not in Git). and the posts collected from the API (`data/stackexchange/`, `source` = `api`, with their date). All are converted to one common format (identifier, date, title, tags, source); a post without identifier gets a stable negative one derived from its normalized title, so it can never collide with a Stack Overflow `post_id`. Duplicates (same identifier or same normalized title) are removed, tags are restricted to the 50 current tags (taken from the manifest of the published artifact), and the historical test (the 386 ids of its `test_post_ids.json`) is set aside: no other post can be a copy of it. The recent test (`data/recent_test.jsonl`) is a part of its own: its posts are absent from train and validation, and a copy of one of them under the same normalized title (the teacher's, for instance) is removed from the training data while the test post stays. The rest is split into train and validation with a fixed seed.
 
 ```bash
 uv run tag-suggest-download --model classic   # the reference artifact: historical test ids and vocabulary
-uv run tag-suggest-prepare                    # -> data/dataset/ (train.jsonl, validation.jsonl, test_historical.jsonl, dataset.json)
+uv run tag-suggest-prepare                    # -> data/dataset/ (train.jsonl, validation.jsonl, test_historical.jsonl, test_recent.jsonl, dataset.json)
 uv run tag-suggest-train --model classic --dataset data/dataset --output /some/folder
 ```
 
-`dataset.json` holds a content `revision` (`sha256:...`): the same inputs always give the same files and the same revision. `tag-suggest-train --dataset` evaluates on the historical test and notes the revision in the optional `data_revision` field of the artifact manifest (artifacts published before it have no such field and still load). `--reference`, `--teacher-csv`, `--output` and `--seed` change the defaults of `tag-suggest-prepare`; `--output` of `tag-suggest-train` avoids overwriting `lab1/artifacts/<model>/`.
+`dataset.json` holds a content `revision` (`sha256:...`): the same inputs always give the same files and the same revision. `tag-suggest-train --dataset` evaluates on the historical test and notes the revision in the optional `data_revision` field of the artifact manifest (artifacts published before it have no such field and still load). A dataset prepared before the recent test existed (`format_version` 1, three parts) is still read, without a recent test, and keeps its revision. `--reference`, `--teacher-csv`, `--api-cache`, `--recent-test`, `--output` and `--seed` change the defaults of `tag-suggest-prepare`; `--output` of `tag-suggest-train` avoids overwriting `lab1/artifacts/<model>/`.
 
 #### Resuming a BERT training
 
