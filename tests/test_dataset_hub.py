@@ -43,7 +43,9 @@ def make_dataset(directory):
             "source": "lab1",
         }
     )
-    dataset = prepare.prepare_dataset(posts, ["python", "java"], historical_test_ids=[1, 2, 3])
+    dataset = prepare.prepare_dataset(
+        posts, ["python", "java"], historical_test_ids=[1, 2, 3], recent_test_ids=[18, 19]
+    )
     prepare.write_dataset(dataset, directory)
     return directory, dataset
 
@@ -125,8 +127,9 @@ def test_publish_uploads_the_whole_dataset_folder_to_the_private_dataset_repo(
 def test_publish_sends_the_whole_folder_whatever_files_it_holds(
     dataset_dir, pin_file, repo_info, upload_calls
 ):
-    """Le test récent (ticket #20) s'ajoutera au dossier sans que ce code change."""
-    dataset_dir.joinpath("test_recent.jsonl").write_text("{}\n", encoding="utf-8")
+    """Le test récent (`test_recent.jsonl`) est un fichier du dossier comme les autres : pas de liste."""
+    assert (dataset_dir / "test_recent.jsonl").stat().st_size > 0
+    dataset_dir.joinpath("another_part.jsonl").write_text("{}\n", encoding="utf-8")  # un futur fichier
 
     dataset_hub.publish(dataset_dir, pin_file)
 
@@ -136,7 +139,7 @@ def test_publish_sends_the_whole_folder_whatever_files_it_holds(
     # Le commit reflète exactement le dossier : un fichier retiré en local l'est aussi dans le repo,
     # mais la fiche du dataset (README.md) créée à la main sur le Hub reste.
     deleted = call["delete_patterns"]
-    for name in [*prepare.PART_FILES.values(), prepare.MANIFEST_FILE, "test_recent.jsonl"]:
+    for name in [*prepare.PART_FILES.values(), prepare.MANIFEST_FILE, "another_part.jsonl"]:
         assert any(fnmatch.fnmatch(name, pattern) for pattern in deleted), name
     assert not any(fnmatch.fnmatch("README.md", pattern) for pattern in deleted)
 
@@ -225,6 +228,18 @@ def test_publish_refuses_a_dataset_edited_after_its_preparation(
     assert upload_calls == []
 
 
+def test_publish_refuses_a_recent_test_edited_after_its_preparation(
+    dataset_dir, pin_file, repo_info, upload_calls
+):
+    path = dataset_dir / "test_recent.jsonl"
+    path.write_bytes(path.read_bytes().replace(b"Title", b"Titel"))
+
+    with pytest.raises(hub.HubError, match="révision"):
+        dataset_hub.publish(dataset_dir, pin_file)
+
+    assert upload_calls == []
+
+
 def test_publish_leaves_the_pin_file_alone_by_default(dataset_dir, pin_file, repo_info, upload_calls):
     before = pin_file.read_bytes()
 
@@ -290,11 +305,10 @@ def test_download_fetches_the_pinned_revision_of_the_private_dataset_with_the_to
 
 
 def test_download_keeps_every_file_of_the_folder(tmp_path, pinned_file, snapshot_calls, hub_dataset):
-    hub_dataset.joinpath("test_recent.jsonl").write_text("{}\n", encoding="utf-8")
-
     dest = dataset_hub.download(tmp_path / "dataset", pinned_file)
 
     assert (dest / "test_recent.jsonl").exists()
+    assert sorted(prepare.read_dataset(dest).recent["post_id"]) == [18, 19]  # le test récent est bien relu
 
 
 def test_download_without_a_pinned_revision_fails_with_a_clear_message(tmp_path, pin_file, snapshot_calls):
@@ -354,6 +368,16 @@ def test_download_refuses_files_that_do_not_match_the_data_fingerprint(
     tmp_path, pinned_file, snapshot_calls, hub_dataset
 ):
     part = hub_dataset / prepare.PART_FILES["val"]
+    part.write_bytes(part.read_bytes().replace(b"Title", b"Titel"))
+
+    with pytest.raises(hub.HubError, match=r"téléchargé.*révision"):
+        dataset_hub.download(tmp_path / "dataset", pinned_file)
+
+
+def test_download_refuses_a_recent_test_that_does_not_match_the_data_fingerprint(
+    tmp_path, pinned_file, snapshot_calls, hub_dataset
+):
+    part = hub_dataset / "test_recent.jsonl"
     part.write_bytes(part.read_bytes().replace(b"Title", b"Titel"))
 
     with pytest.raises(hub.HubError, match=r"téléchargé.*révision"):

@@ -6,6 +6,7 @@ Aucun fichier du repo, aucun artefact : tout est écrit dans `tmp_path`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pandas as pd
@@ -321,3 +322,323 @@ def test_a_dataset_with_another_vocabulary_than_the_one_it_was_written_with_is_r
 def test_reading_a_folder_that_is_not_a_dataset_is_refused(tmp_path):
     with pytest.raises(prepare.PrepareError, match="dataset.json"):
         prepare.read_dataset(tmp_path)
+
+
+# --- source API et test récent ---
+
+
+def write_cache(directory, requests):
+    """Un cache de collecte (`pages.jsonl`) à partir de `{clé de requête : [posts]}`."""
+    directory.mkdir(parents=True, exist_ok=True)
+    lines = [json.dumps({"request": key, "posts": posts}) + "\n" for key, posts in requests.items()]
+    (directory / "pages.jsonl").write_bytes("".join(lines).encode("utf-8"))
+    return directory
+
+
+def api_post(post_id, title, tags, date="2024-05-06T07:08:09Z"):
+    return {"post_id": post_id, "date": date, "title": title, "tags": tags}
+
+
+def test_posts_collected_from_the_api_are_read_into_the_common_format(tmp_path):
+    cache = write_cache(
+        tmp_path / "cache",
+        {
+            "y2014:0": [api_post(7001, "A first api title", ["python", "null"])],
+            "y2015:0": [api_post(7002, "A second api title", ["java"], "2015-01-02T03:04:05Z")],
+            "y2014:1": [api_post(7001, "A first api title", ["python", "null"])],  # même post, autre requête
+        },
+    )
+
+    posts = prepare.read_api_posts(cache)
+
+    assert list(posts.columns) == ["post_id", "date", "title", "tags", "source"]
+    assert posts["post_id"].tolist() == [7001, 7002]
+    assert posts["date"].tolist() == ["2024-05-06T07:08:09Z", "2015-01-02T03:04:05Z"]
+    assert posts["tags"].tolist() == [["python", "null"], ["java"]]
+    assert posts["source"].tolist() == ["api", "api"]
+
+
+def test_without_a_cache_there_are_no_api_posts(tmp_path):
+    posts = prepare.read_api_posts(tmp_path / "missing")
+
+    assert list(posts.columns) == prepare.COLUMNS
+    assert posts.empty
+
+
+def test_the_frozen_recent_test_is_read_into_the_common_format(tmp_path):
+    path = tmp_path / "recent_test.jsonl"
+    path.write_bytes(
+        (json.dumps(api_post(9001, "Recent one", ["python"])) + "\n").encode("utf-8")
+        + (json.dumps(api_post(9002, "Recent two", ["c#"])) + "\n").encode("utf-8")
+    )
+
+    posts = prepare.read_recent_test(path)
+
+    assert posts["post_id"].tolist() == [9001, 9002]
+    assert posts["source"].tolist() == ["api", "api"]
+    assert posts["date"].tolist() == ["2024-05-06T07:08:09Z"] * 2
+
+
+def test_an_unreadable_recent_test_is_a_preparation_error(tmp_path):
+    path = tmp_path / "recent_test.jsonl"
+    path.write_bytes(b'{"post_id": 1, "da')
+
+    with pytest.raises(prepare.PrepareError, match="recent_test.jsonl"):
+        prepare.read_recent_test(path)
+
+
+def test_recent_test_is_exactly_the_given_posts_and_absent_from_the_rest():
+    posts = numbered_posts(100)
+
+    dataset = prepare.prepare_dataset(posts, VOCABULARY, [3, 7], recent_test_ids=[20, 40, 60])
+
+    assert ids(dataset.recent) == [20, 40, 60]
+    assert ids(dataset.test) == [3, 7]  # le test historique ne change pas
+    rest = set(ids(dataset.train)) | set(ids(dataset.val))
+    assert rest.isdisjoint(ids(dataset.recent))
+    assert rest == set(range(1, 101)) - {3, 7, 20, 40, 60}
+
+
+def test_without_recent_test_ids_the_recent_test_is_empty():
+    dataset = prepare.prepare_dataset(numbered_posts(30), VOCABULARY, [1])
+
+    assert dataset.recent.empty
+    assert list(dataset.recent.columns) == prepare.COLUMNS
+
+
+def test_the_recent_test_does_not_change_the_historical_test_or_what_is_left_to_split():
+    posts = numbered_posts(100)
+
+    without = prepare.prepare_dataset(posts, VOCABULARY, [3, 7])
+    with_recent = prepare.prepare_dataset(posts, VOCABULARY, [3, 7], recent_test_ids=[20, 40])
+
+    assert ids(with_recent.test) == ids(without.test)
+    assert len(with_recent.train) + len(with_recent.val) == len(without.train) + len(without.val) - 2
+
+
+def test_a_copy_of_a_recent_test_post_is_removed_from_train_and_validation_and_the_test_post_stays():
+    posts = make_posts(
+        [
+            (9001, "A recent question about sorting", ["python"], "api"),
+            (-7, "  a RECENT question  about sorting ", ["python"], "teacher"),  # même titre normalisé
+            (8, "Another title from the lab", ["java"], "lab1"),
+            *[(10 + i, f"filler {i}", ["java"]) for i in range(10)],
+        ]
+    )
+
+    dataset = prepare.prepare_dataset(posts, VOCABULARY, [], recent_test_ids=[9001])
+
+    assert ids(dataset.recent) == [9001]  # le post de l'API reste dans le test récent
+    # Sa copie d'entraînement est retirée.
+    assert -7 not in [*dataset.train["post_id"], *dataset.val["post_id"]]
+    assert dataset.report["duplicates"] == 1
+
+
+def test_a_recent_test_post_that_is_also_the_teachers_post_stays_in_the_test_whatever_the_order():
+    rows = [
+        (-7, "same question", ["python"], "teacher"),
+        (9001, "Same  QUESTION", ["python"], "api"),
+        *[(10 + i, f"filler {i}", ["java"]) for i in range(10)],
+    ]
+
+    for ordered in (rows, rows[::-1]):
+        dataset = prepare.prepare_dataset(make_posts(ordered), VOCABULARY, [], recent_test_ids=[9001])
+
+        assert ids(dataset.recent) == [9001]
+        assert -7 not in [*dataset.train["post_id"], *dataset.val["post_id"]]
+
+
+def test_a_missing_recent_test_post_is_an_error():
+    posts = numbered_posts(20)
+
+    with pytest.raises(prepare.PrepareError, match="test récent"):
+        prepare.prepare_dataset(posts, VOCABULARY, [1], recent_test_ids=[2, 999])
+
+
+def test_a_recent_test_post_without_tag_of_the_vocabulary_is_an_error():
+    posts = make_posts([(1, "one", ["python"]), (2, "two", ["rust"]), *numbered_rows(5, first_id=10)])
+
+    with pytest.raises(prepare.PrepareError, match="test récent.*vocabulaire"):
+        prepare.prepare_dataset(posts, VOCABULARY, [1], recent_test_ids=[2])
+
+
+def test_the_recent_test_keeps_the_copy_of_the_first_source_when_a_post_comes_twice():
+    posts = make_posts(
+        [
+            (9001, "Frozen version of the title", ["python"], "api"),
+            (9001, "Other version of the title", ["java"], "api"),
+            *numbered_rows(10, first_id=10),
+        ]
+    )
+
+    dataset = prepare.prepare_dataset(posts, VOCABULARY, [], recent_test_ids=[9001])
+
+    assert dataset.recent["title"].tolist() == ["Frozen version of the title"]
+
+
+# --- le test récent dans le dataset écrit : fichier, révision, anciens datasets ---
+
+
+def dataset_with_recent(seed=1):
+    posts = make_posts(
+        [
+            (1, "Plain title", ["python"]),
+            (2, "NA", ["null", "java"]),
+            (9001, 'A recent title, with "quotes" and an accent é', ["c#"], "api"),
+            (9002, "Another recent title", ["python", "java"], "api"),
+            (-4, "another recent TITLE", ["python"], "teacher"),  # copie d'un post du test récent
+            *numbered_rows(20, first_id=10, tags=("java",)),
+        ]
+    )
+    posts.loc[posts["source"] == "api", "date"] = "2024-05-06T07:08:09Z"
+    return prepare.prepare_dataset(
+        posts, ["python", "java", "c#", "null"], [1, 2], seed=seed, recent_test_ids=[9001, 9002]
+    )
+
+
+def test_the_recent_test_is_written_and_read_back_with_its_dates(tmp_path):
+    dataset = dataset_with_recent()
+
+    prepare.write_dataset(dataset, tmp_path)
+    again = prepare.read_dataset(tmp_path)
+
+    assert (tmp_path / "test_recent.jsonl").is_file()
+    pd.testing.assert_frame_equal(again.recent, dataset.recent, check_dtype=False)
+    assert again.recent["date"].tolist() == ["2024-05-06T07:08:09Z"] * 2
+    assert again.recent["source"].tolist() == ["api", "api"]
+    assert json.loads((tmp_path / "dataset.json").read_bytes())["counts"] == {
+        "train": len(dataset.train),
+        "val": len(dataset.val),
+        "test": 2,
+        "recent": 2,
+    }
+
+
+def test_a_dataset_without_recent_test_is_written_with_an_empty_recent_part(tmp_path):
+    prepare.write_dataset(small_dataset(), tmp_path)
+
+    assert (tmp_path / "test_recent.jsonl").read_bytes() == b""
+    assert prepare.read_dataset(tmp_path).recent.empty
+
+
+def test_the_revision_covers_the_recent_test():
+    base = dataset_with_recent()
+    posts = pd.concat([base.train, base.val, base.test, base.recent]).reset_index(drop=True)
+
+    options = {"seed": base.seed}
+    same = prepare.prepare_dataset(posts, base.vocabulary, [1, 2], recent_test_ids=[9001, 9002], **options)
+    posts.loc[posts["post_id"] == 9001, "title"] = "An edited recent title"
+    edited = prepare.prepare_dataset(posts, base.vocabulary, [1, 2], recent_test_ids=[9001, 9002], **options)
+    fewer = prepare.prepare_dataset(posts, base.vocabulary, [1, 2], recent_test_ids=[9001], **options)
+
+    assert same.revision == base.revision
+    assert edited.revision != base.revision
+    assert fewer.revision != edited.revision
+
+
+def test_a_recent_test_edited_after_writing_is_refused(tmp_path):
+    prepare.write_dataset(dataset_with_recent(), tmp_path)
+    path = tmp_path / "test_recent.jsonl"
+    original = path.read_bytes()
+    path.write_bytes(original.replace(b'"title": "', b'"title": "Edited ', 1))
+    assert path.read_bytes() != original
+
+    with pytest.raises(prepare.PrepareError, match="révision"):
+        prepare.read_dataset(tmp_path)
+
+
+def test_a_dataset_with_its_recent_test_file_deleted_is_refused(tmp_path):
+    prepare.write_dataset(dataset_with_recent(), tmp_path)
+    (tmp_path / "test_recent.jsonl").unlink()
+
+    with pytest.raises(prepare.PrepareError, match="test_recent.jsonl"):
+        prepare.read_dataset(tmp_path)
+
+
+def write_version_1(directory, dataset):
+    """Un dataset tel que l'écrivait la version 1 (avant le test récent), sans passer par le code testé.
+
+    La révision y est l'empreinte, dans l'ordre, des trois parties (`nom`, octet nul, contenu, octet
+    nul) puis du vocabulaire.
+    """
+    directory.mkdir(parents=True)
+    digest = hashlib.sha256()
+    names = {"train": "train.jsonl", "val": "validation.jsonl", "test": "test_historical.jsonl"}
+    for name, filename in names.items():
+        lines = [
+            json.dumps(
+                {
+                    "post_id": int(post["post_id"]),
+                    "date": None,
+                    "title": post["title"],
+                    "tags": list(post["tags"]),
+                    "source": post["source"],
+                },
+                ensure_ascii=False,
+            )
+            for post in getattr(dataset, name).to_dict("records")
+        ]
+        content = "".join(f"{line}\n" for line in lines).encode("utf-8")
+        (directory / filename).write_bytes(content)
+        digest.update(f"{name}\0".encode() + content + b"\0")
+    digest.update(json.dumps(dataset.vocabulary, ensure_ascii=False).encode("utf-8"))
+    manifest = {
+        "format_version": 1,
+        "revision": f"sha256:{digest.hexdigest()}",
+        "vocabulary": dataset.vocabulary,
+        "seed": dataset.seed,
+        "coverage": dataset.coverage,
+        "counts": {name: len(getattr(dataset, name)) for name in names},
+        "report": dataset.report,
+    }
+    (directory / "dataset.json").write_bytes(json.dumps(manifest).encode("utf-8"))
+    return manifest["revision"]
+
+
+def test_a_dataset_written_before_the_recent_test_is_still_readable_without_recent_test(tmp_path):
+    dataset = small_dataset()
+    revision = write_version_1(tmp_path / "old", dataset)
+
+    again = prepare.read_dataset(tmp_path / "old")
+
+    assert again.revision == revision  # la révision d'avant reste vérifiée, pas recalculée autrement
+    assert again.recent.empty and list(again.recent.columns) == prepare.COLUMNS
+    for name in ("train", "val", "test"):
+        pd.testing.assert_frame_equal(getattr(again, name), getattr(dataset, name))
+
+
+def test_a_dataset_of_the_old_format_edited_after_writing_is_still_refused(tmp_path):
+    write_version_1(tmp_path / "old", small_dataset())
+    path = tmp_path / "old" / "train.jsonl"
+    path.write_bytes(path.read_bytes().replace(b'"title": "', b'"title": "Edited ', 1))
+
+    with pytest.raises(prepare.PrepareError, match="révision"):
+        prepare.read_dataset(tmp_path / "old")
+
+
+def test_a_dataset_of_an_unknown_format_version_is_refused(tmp_path):
+    prepare.write_dataset(small_dataset(), tmp_path)
+    path = tmp_path / "dataset.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["format_version"] = 3
+    path.write_bytes(json.dumps(manifest).encode("utf-8"))
+
+    with pytest.raises(prepare.PrepareError, match="version de format 3"):
+        prepare.read_dataset(tmp_path)
+
+
+def test_the_recent_test_file_has_unix_line_endings_on_every_platform(tmp_path):
+    prepare.write_dataset(dataset_with_recent(), tmp_path)
+
+    content = (tmp_path / "test_recent.jsonl").read_bytes()
+
+    assert b"\r" not in content and content.endswith(b"\n") and content.count(b"\n") == 2
+
+
+def test_a_damaged_api_cache_is_a_preparation_error(tmp_path):
+    cache = write_cache(tmp_path / "cache", {"y2014:0": [api_post(7001, "A title", ["python"])]})
+    with (cache / "pages.jsonl").open("ab") as file:
+        file.write(b"{not json\n")
+
+    with pytest.raises(prepare.PrepareError, match="pages.jsonl"):
+        prepare.read_api_posts(cache)
