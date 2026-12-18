@@ -97,14 +97,17 @@ class ClassicSuggester:
             "val_f1_micro_by_C": {str(C): s for C, s in self.val_f1_micro_by_C.items()},
         }
 
-    def save(self, directory: str | Path) -> None:
-        """Sauve le seul pipeline scikit-learn et le manifeste (ADR-0007), pas cette classe."""
+    def save(self, directory: str | Path, data_revision: str | None = None) -> None:
+        """Sauve le seul pipeline scikit-learn et le manifeste (ADR-0007), pas cette classe.
+
+        `data_revision` : révision du dataset d'entraînement, notée dans le manifeste (ADR-0016).
+        """
         if self._pipeline is None:
             raise RuntimeError("le modèle n'est pas entraîné")
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         joblib.dump(self._pipeline, directory / MODEL_FILE)
-        write_manifest(directory, "classic", self.vocabulary, LIBRARIES)
+        write_manifest(directory, "classic", self.vocabulary, LIBRARIES, data_revision=data_revision)
 
     @classmethod
     def load(cls, directory: str | Path, vocabulary: Sequence[str]) -> ClassicSuggester:

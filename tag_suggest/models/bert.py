@@ -248,11 +248,14 @@ class BertSuggester:
             "val_f1_micro_by_epoch": {str(e): s for e, s in self.val_f1_micro_by_epoch.items()},
         }
 
-    def save(self, directory: str | Path) -> None:
-        """Sauve modèle et tokenizer avec save_pretrained (safetensors), et le manifeste (ADR-0007)."""
+    def save(self, directory: str | Path, data_revision: str | None = None) -> None:
+        """Sauve modèle et tokenizer avec save_pretrained (safetensors), et le manifeste (ADR-0007).
+
+        `data_revision` : révision du dataset d'entraînement, notée dans le manifeste (ADR-0016).
+        """
         self._model.save_pretrained(directory)
         self._tokenizer.save_pretrained(directory)
-        write_manifest(directory, "bert", self.vocabulary, LIBRARIES)
+        write_manifest(directory, "bert", self.vocabulary, LIBRARIES, data_revision=data_revision)
 
     @classmethod
     def load(cls, directory: str | Path, vocabulary: Sequence[str]) -> BertSuggester:
