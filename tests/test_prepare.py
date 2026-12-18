@@ -6,6 +6,8 @@ Aucun fichier du repo, aucun artefact : tout est écrit dans `tmp_path`.
 
 from __future__ import annotations
 
+import json
+
 import pandas as pd
 import pytest
 from source_files import write_lab1, write_teacher
@@ -279,10 +281,38 @@ def test_revision_changes_when_a_title_changes():
     assert edited.revision != base.revision
 
 
-def test_a_dataset_edited_after_writing_is_refused(tmp_path):
+@pytest.mark.parametrize("filename", ["train.jsonl", "validation.jsonl", "test_historical.jsonl"])
+def test_a_dataset_edited_after_writing_is_refused(tmp_path, filename):
     prepare.write_dataset(small_dataset(), tmp_path)
-    train = tmp_path / "train.jsonl"
-    train.write_text(train.read_text(encoding="utf-8").replace("Plain", "Edited"), encoding="utf-8")
+    path = tmp_path / filename
+    original = path.read_bytes()
+    # Octets et non texte : le mode texte change les fins de ligne sous Windows seulement. On vérifie
+    # aussi que l'édition a bien eu lieu, pour ne pas « réussir » sur un fichier resté identique.
+    path.write_bytes(original.replace(b'"title": "', b'"title": "Edited ', 1))
+    assert path.read_bytes() != original
+
+    with pytest.raises(prepare.PrepareError, match="révision"):
+        prepare.read_dataset(tmp_path)
+
+
+def test_a_dataset_with_a_post_removed_after_writing_is_refused(tmp_path):
+    prepare.write_dataset(small_dataset(), tmp_path)
+    path = tmp_path / "train.jsonl"
+    lines = path.read_bytes().split(b"\n")
+    path.write_bytes(b"\n".join(lines[1:]))
+    assert len(lines) > 2
+
+    with pytest.raises(prepare.PrepareError, match="révision"):
+        prepare.read_dataset(tmp_path)
+
+
+def test_a_dataset_with_another_vocabulary_than_the_one_it_was_written_with_is_refused(tmp_path):
+    prepare.write_dataset(small_dataset(), tmp_path)
+    path = tmp_path / "dataset.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["vocabulary"] = manifest["vocabulary"][::-1]  # mêmes tags, autre ordre
+    assert manifest["vocabulary"] != small_dataset().vocabulary
+    path.write_bytes(json.dumps(manifest).encode("utf-8"))
 
     with pytest.raises(prepare.PrepareError, match="révision"):
         prepare.read_dataset(tmp_path)
