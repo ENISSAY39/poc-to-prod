@@ -28,7 +28,7 @@ Données de décembre 2026 (60 421 posts uniques), machine de développement (Wi
 | **10** | **1 790** | **248 Mo** | **70 Mo** | **0,346** | **0,492** | **0,411** |
 | 5 | 3 380 | 309 Mo (refusé) | 131 Mo | 0,347 | 0,492 | 0,390 |
 
-Seuils 50 et 100 : la préparation s'arrête, des posts du test historique n'ayant plus aucun tag. On retient **10** : le plus de tags sous la limite de 300 Mo parmi les seuils mesurés. Descendre à 5 ajoute 1 590 tags mais ne trouve que 18 des 462 tags attendus de cette tranche sur le test récent (seuil 10 contre 20 : 61 sur 478). Au seuil 10, le processus de l'API monte à 267 Mo contre 212 Mo avec le modèle publié (batch de 1 000 titres) : environ 293 Mo pour le conteneur (238 Mo dans l'ADR-0014), sous les 512 Mo, estimation à confirmer avec Docker.
+Seuils 50 et 100 : la préparation s'arrête, des posts du test historique n'ayant plus aucun tag. On retient **10** : le plus de tags sous la limite de 300 Mo parmi les seuils mesurés. Descendre à 5 ajoute 1 590 tags mais ne trouve que 18 des 462 tags attendus de cette tranche sur le test récent (seuil 10 contre 20 : 61 sur 478). Mesuré au seuil 10 dans le conteneur complet (`-m 512m`, 0,1 CPU, mémoire anonyme et noyau, sans le cache de fichiers) : 293 Mio au repos (239 avec le modèle publié), 304 pendant deux batchs de 1 000 titres en parallèle (247), 371 avec l'interface ouverte en mode développeur et un batch (313), 402 avec un CSV d'environ 1 Mo, et 481 (407) en endurance sans limite de CPU (deux vagues de 30 visiteurs avec batch). Aucun arrêt pour manque de mémoire. Un batch de 1 000 titres prend 11 à 12 s au lieu de 4 à 5 s. Rien n'a été mesuré sur Render même.
 
 ## Considered Options
 

@@ -8,7 +8,7 @@ services:
     runtime: image
     image:
       url: ghcr.io/enissay39/tag-suggest:latest
-    plan: free # 512 Mo : le modèle classique seul (environ 240 Mo mesurés)
+    plan: free # 512 Mo : le modèle classique seul (290 à 370 Mio mesurés avec 1 800 tags, ADR-0017)
     region: frankfurt
     healthCheckPath: /api/health
     autoDeploy: false # c'est le workflow Deploy qui déploie, après la CI
