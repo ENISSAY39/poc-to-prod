@@ -125,8 +125,8 @@ def retrain_model(
     )
 
 
-def comparison_table(outcome: ModelOutcome) -> str:
-    """Le tableau ancien contre nouveau d'un modèle, puis sa décision, en texte."""
+def _comparison_rows(outcome: ModelOutcome) -> list[tuple[str, ...]]:
+    """Les lignes (test, métrique, ancien, nouveau, écart) du tableau, en-tête compris."""
     rows = [("test", "métrique", "ancien", "nouveau", "écart")]
     for label, old, new in (
         ("historique", outcome.old.historical, outcome.new.historical),
@@ -138,6 +138,23 @@ def comparison_table(outcome: ModelOutcome) -> str:
         for name in METRIC_NAMES:
             change = new[name] - old[name]
             rows.append((label, name, f"{old[name]:.4f}", f"{new[name]:.4f}", f"{change:+.4f}"))
+    return rows
+
+
+def memory_text(outcome: ModelOutcome) -> str:
+    return f"{outcome.memory_mb:.0f} Mo" if outcome.memory_mb is not None else "non mesurée"
+
+
+def verdict_text(outcome: ModelOutcome) -> str:
+    """La décision en un mot : accepté, refusé, ou refusé mais publié de force."""
+    if outcome.decision.accepted:
+        return "accepté"
+    return "refusé, publié avec --force" if outcome.forced else "refusé"
+
+
+def comparison_table(outcome: ModelOutcome) -> str:
+    """Le tableau ancien contre nouveau d'un modèle, puis sa décision, en texte."""
+    rows = _comparison_rows(outcome)
     widths = [max(len(row[column]) for row in rows) for column in range(5)]
 
     def line(row: tuple[str, ...]) -> str:
@@ -147,15 +164,32 @@ def comparison_table(outcome: ModelOutcome) -> str:
         ]
         return "  " + "  ".join(cells)
 
-    memory_text = f"{outcome.memory_mb:.0f} Mo" if outcome.memory_mb is not None else "non mesurée"
-    verdict = "accepté" if outcome.decision.accepted else "refusé"
     return "\n".join(
         [
             *map(line, rows),
-            f"  mémoire (pic, {MEMORY_TITLES} titres) : {memory_text}",
-            f"  décision : {verdict} ({outcome.decision.reason})",
+            f"  mémoire (pic, {MEMORY_TITLES} titres) : {memory_text(outcome)}",
+            f"  décision : {verdict_text(outcome)} ({outcome.decision.reason})",
         ]
     )
+
+
+def comparison_markdown(outcome: ModelOutcome) -> str:
+    """Le même tableau, en Markdown (le corps de la PR) : sans la décision, que la PR dit à part."""
+    rows = _comparison_rows(outcome)
+    lines = ["| " + " | ".join(rows[0]) + " |", "|---|---|--:|--:|--:|"]
+    lines += ["| " + " | ".join(row) + " |" for row in rows[1:]]
+    return "\n".join(lines)
+
+
+def newest_post(dataset: prepare.PreparedDataset) -> str | None:
+    """Le jour (`AAAA-MM-JJ`) du post le plus récent du dataset, `None` si aucun post n'est daté."""
+    days = [
+        date[:10]
+        for part in (dataset.train, dataset.val, dataset.test, dataset.recent)
+        for date in part["date"]
+        if isinstance(date, str) and date
+    ]
+    return max(days, default=None)
 
 
 def history_record(
@@ -171,7 +205,11 @@ def history_record(
         "date": date,
         "model": outcome.model,
         "commit": read_manifest(outcome.candidate_dir).git_commit,
-        "data": {"revision": dataset.revision, "hub_revision": dataset_hub_revision},
+        "data": {
+            "revision": dataset.revision,
+            "hub_revision": dataset_hub_revision,
+            "newest_post": newest_post(dataset),  # la date des données : le post daté le plus récent
+        },
         "baseline_revision": baseline_revision,
         "n_test": {"historical": len(dataset.test), "recent": len(dataset.recent)},
         "old": {"historical_test": outcome.old.historical, "recent_test": outcome.old.recent},

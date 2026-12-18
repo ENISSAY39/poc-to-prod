@@ -1,7 +1,7 @@
-"""Réentraîne le modèle classique, le compare au modèle publié et décide, sans rien publier.
+"""Réentraîne le modèle classique, le compare au modèle publié, décide, et publie ce qui est accepté.
 
-    tag-suggest-retrain [--dataset DOSSIER | --download-dataset] [--work-dir D]
-                        [--memory-limit-mb N] [--history FICHIER]
+    tag-suggest-retrain [--dataset DOSSIER | --download-dataset] [--work-dir D] [--memory-limit-mb N]
+                        [--force | --no-publish] [--base BRANCHE] [--pin-file F] [--history F]
 
 Seul le modèle classique (TF-IDF + régression logistique) est réentraîné : BERT n'est pas servi en
 production (ADR-0014), le BERT publié reste tel qu'il est dans la révision épinglée, et sa reprise
@@ -9,8 +9,19 @@ d'entraînement est celle de `tag-suggest-train --model bert --resume` (ADR-0008
 
 La commande télécharge le modèle publié à la révision épinglée dans `models.lock.json` (sans token),
 entraîne un nouveau modèle sur le dataset préparé (ADR-0016), les évalue tous deux sur les mêmes test sets
-(historique et récent), affiche le tableau ancien contre nouveau, applique le seuil d'acceptation et ajoute
-une ligne à l'historique des métriques.
+(historique et récent), affiche le tableau ancien contre nouveau et applique le seuil d'acceptation. Puis :
+
+- modèle accepté (ou `--force`) : publie les poids et la fiche du modèle sur le Hub (token requis), épingle
+  la révision dans `models.lock.json`, complète l'historique des métriques, committe ces deux fichiers
+  seuls sur une nouvelle branche datée, la pousse et ouvre une PR avec `gh`. Le merge déploie ;
+- modèle refusé : rien n'est publié ; la ligne de refus reste dans l'historique local, à committer quand
+  vous voulez ;
+- `--no-publish` : un essai, qui entraîne et compare seulement (rien n'est publié, écrit, committé ni
+  proposé : ni token, ni `gh`, ni dépôt propre n'y sont nécessaires).
+
+La commande refuse de démarrer, avant tout entraînement, si `models.lock.json` ou l'historique ont des
+modifications non committées, si vous n'êtes pas sur la branche visée par la PR (`--base`, défaut main),
+ou s'il manque le token du Hub ou `gh`.
 
 Le dataset est un dossier local (défaut : data/dataset/, fait par `tag-suggest-prepare`) ; avec
 `--download-dataset`, il est d'abord téléchargé du Hub à la révision épinglée (token requis). Le modèle
@@ -22,16 +33,34 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 from huggingface_hub.errors import HfHubHTTPError
 
-from tag_suggest import acceptance, dataset_hub, history, hub, prepare, retrain
+from tag_suggest import (
+    acceptance,
+    dataset_hub,
+    gitflow,
+    history,
+    hub,
+    prepare,
+    pullrequest,
+    release,
+    retrain,
+)
 from tag_suggest.paths import DATASET_DIR, HISTORY_FILE, RETRAIN_DIR
 
 # Ce que la commande explique par un message (« Erreur : ... »), sans trace d'appels.
-EXPECTED_ERRORS = (retrain.RetrainError, hub.HubError, prepare.PrepareError, history.HistoryError)
+EXPECTED_ERRORS = (
+    retrain.RetrainError,
+    hub.HubError,
+    prepare.PrepareError,
+    history.HistoryError,
+    gitflow.GitError,
+    pullrequest.PullRequestError,
+)
 PUBLISHED_DIRNAME = "published"  # <work-dir>/published/classic : le modèle publié téléchargé
 CANDIDATES_DIRNAME = "candidates"  # <work-dir>/candidates/classic : le nouvel artefact
 
@@ -70,6 +99,22 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=acceptance.MEMORY_LIMIT_MB,
         help="pic mémoire maximal du modèle, en Mo (défaut : %(default)s)",
     )
+    parser.add_argument(
+        "--base",
+        default="main",
+        help="branche de départ, et visée par la PR : il faut être dessus (défaut : %(default)s)",
+    )
+    what_to_publish = parser.add_mutually_exclusive_group()
+    what_to_publish.add_argument(
+        "--force",
+        action="store_true",
+        help="publie le modèle même s'il est refusé par le seuil ; l'historique le note (forced)",
+    )
+    what_to_publish.add_argument(
+        "--no-publish",
+        action="store_true",
+        help="essai : entraîne et compare seulement, sans rien publier, écrire, committer ni proposer",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -83,6 +128,11 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 def _run(args: argparse.Namespace) -> None:
+    publishing = not args.no_publish
+    checkout = (
+        _preflight(args) if publishing else None
+    )  # avant tout, même avant de télécharger quoi que ce soit
+
     if args.download_dataset:
         dataset_hub.download(args.dataset, args.pin_file)
     dataset = prepare.read_dataset(args.dataset)
@@ -108,22 +158,56 @@ def _run(args: argparse.Namespace) -> None:
         candidates_dir=args.work_dir / CANDIDATES_DIRNAME,
         memory_limit_mb=args.memory_limit_mb,
     )
+    outcome = replace(
+        outcome, forced=args.force and not outcome.decision.accepted
+    )  # noté seulement s'il sert
     print(retrain.comparison_table(outcome))
 
-    history.append_records(
-        args.history,
-        [
-            retrain.history_record(
-                outcome,
-                dataset,
-                date=datetime.now().astimezone().isoformat(timespec="seconds"),
-                dataset_hub_revision=dataset_hub_revision,
-                baseline_revision=baseline.revision,
-            )
-        ],
+    if not publishing:
+        print(
+            "\nEssai (--no-publish) : rien n'a été publié ni écrit ; "
+            f"le nouvel artefact est dans {outcome.candidate_dir}"
+        )
+        return
+
+    now = datetime.now().astimezone()
+
+    def record_of(result: retrain.ModelOutcome) -> dict:
+        return retrain.history_record(
+            result,
+            dataset,
+            date=now.isoformat(timespec="seconds"),
+            dataset_hub_revision=dataset_hub_revision,
+            baseline_revision=baseline.revision,
+        )
+
+    if not (outcome.decision.accepted or outcome.forced):
+        history.append_records(args.history, [record_of(outcome)])
+        print(
+            f"\nRefusé : rien n'a été publié, {args.pin_file.name} n'a pas bougé. La ligne de refus est dans "
+            f"{args.history} : committez-la quand vous voulez (la commande ne démarre pas tant que ce "
+            "fichier a des modifications non committées). --force publierait ce modèle malgré le refus."
+        )
+        return
+
+    outcome = release.publish(outcome, record_of, pin_file=args.pin_file, history_file=args.history)
+    print(
+        f"\nPublié sur le Hub : révision {outcome.published_revision}, épinglée dans {args.pin_file.name} ; "
+        f"historique complété : {args.history}"
     )
-    print(f"\nHistorique complété : {args.history}")
-    print(f"Rien n'a été publié ; le nouvel artefact est dans {outcome.candidate_dir}")
+    branch, url = release.propose(
+        outcome, record_of(outcome), checkout, base=args.base, repo_id=baseline.repo_id, now=now
+    )
+    print(f"Branche {branch} poussée (vous y êtes ; revenez sur {args.base} avec `git switch {args.base}`).")
+    print(f"PR : {url}")
+
+
+def _preflight(args: argparse.Namespace) -> gitflow.Checkout:
+    """Ce qu'une publication demande, vérifié avant d'entraîner : token, `gh`, dépôt Git propre."""
+    hub.require_token()
+    checkout = gitflow.require_clean([args.pin_file, args.history], args.base)
+    pullrequest.require_gh(checkout.top)
+    return checkout
 
 
 if __name__ == "__main__":
