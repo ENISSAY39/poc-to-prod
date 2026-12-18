@@ -207,3 +207,124 @@ def test_publish_refuses_a_missing_artifact_folder(tmp_path, upload_calls):
         hub.publish("bert", tmp_path / "artifacts", pin_file)
 
     assert upload_calls == []
+
+
+# --- champs du dataset dans le fichier d'épinglage (ticket #21) ------------------------------
+
+DATASET_REVISION = "fedcba9876543210fedcba9876543210fedcba98"
+
+
+def write_full_pin(path, **overrides):
+    content = {
+        "repo_id": "someone/models",
+        "revision": REVISION,
+        "dataset_repo_id": "someone/data",
+        "dataset_revision": DATASET_REVISION,
+        **overrides,
+    }
+    path.write_text(json.dumps(content), encoding="utf-8")
+    return path
+
+
+def test_the_dataset_pin_is_read_from_the_pin_file(tmp_path):
+    pin_file = write_full_pin(tmp_path / "models.lock.json")
+
+    pin = hub.read_dataset_pin(pin_file)
+
+    assert pin == hub.DatasetPin(repo_id="someone/data", revision=DATASET_REVISION)
+
+
+def test_a_pin_file_without_dataset_fields_has_nothing_pinned(tmp_path):
+    pin_file = write_pin(tmp_path / "models.lock.json")  # comme avant le ticket #21
+
+    assert hub.read_dataset_pin(pin_file) == hub.DatasetPin(repo_id=None, revision=None)
+
+
+@pytest.mark.parametrize("revision", [None, ""])
+def test_a_null_dataset_revision_is_not_pinned(tmp_path, revision):
+    pin_file = write_full_pin(tmp_path / "models.lock.json", dataset_revision=revision)
+
+    assert hub.read_dataset_pin(pin_file).revision is None
+
+
+def test_the_weights_pin_ignores_the_dataset_fields_even_when_they_are_unusable(tmp_path):
+    pin_file = write_full_pin(tmp_path / "models.lock.json", dataset_repo_id=42, dataset_revision=["?"])
+
+    assert hub.read_pin(pin_file) == hub.Pin(repo_id="someone/models", revision=REVISION)
+    assert hub.pinned_revision(pin_file) == REVISION
+
+
+def test_an_unusable_dataset_field_is_an_explicit_error_for_the_dataset_only(tmp_path):
+    pin_file = write_full_pin(tmp_path / "models.lock.json", dataset_repo_id=42)
+
+    with pytest.raises(hub.HubError, match="dataset_repo_id"):
+        hub.read_dataset_pin(pin_file)
+
+
+def test_the_versioned_pin_file_names_the_dataset_repo_and_pins_no_dataset_yet():
+    pin = hub.read_dataset_pin()
+
+    assert "/" in pin.repo_id
+    assert pin.revision is None  # épinglé à la main au ticket #24, après la première publication
+
+
+def test_pinning_the_weights_keeps_the_dataset_fields(tmp_path):
+    pin_file = write_full_pin(tmp_path / "models.lock.json")
+    new_revision = "1" * 40
+
+    hub.write_pin(hub.Pin(repo_id="someone/models", revision=new_revision), pin_file)
+
+    assert hub.pinned_revision(pin_file) == new_revision
+    assert hub.read_dataset_pin(pin_file) == hub.DatasetPin("someone/data", DATASET_REVISION)
+
+
+def test_pinning_the_dataset_keeps_the_weights_fields(tmp_path):
+    pin_file = write_full_pin(tmp_path / "models.lock.json", dataset_revision=None)
+
+    hub.write_dataset_pin(hub.DatasetPin(repo_id="someone/data", revision=DATASET_REVISION), pin_file)
+
+    assert hub.read_dataset_pin(pin_file).revision == DATASET_REVISION
+    assert hub.read_pin(pin_file) == hub.Pin(repo_id="someone/models", revision=REVISION)
+
+
+def test_writing_a_pin_keeps_the_fields_it_does_not_know(tmp_path):
+    pin_file = write_full_pin(tmp_path / "models.lock.json", note="à garder")
+
+    hub.write_dataset_pin(hub.DatasetPin(repo_id="someone/data", revision=None), pin_file)
+
+    assert json.loads(pin_file.read_text(encoding="utf-8"))["note"] == "à garder"
+
+
+def test_the_pin_file_is_written_with_unix_line_endings_whatever_the_platform(tmp_path):
+    pin_file = write_full_pin(tmp_path / "models.lock.json")
+
+    hub.write_dataset_pin(hub.DatasetPin(repo_id="someone/data", revision=DATASET_REVISION), pin_file)
+
+    content = pin_file.read_bytes()
+    assert content.endswith(b"}\n")
+    assert b"\r" not in content
+
+
+def test_a_failed_write_leaves_the_pin_file_untouched_and_no_temporary_file(tmp_path, monkeypatch):
+    pin_file = write_full_pin(tmp_path / "models.lock.json")
+    before = pin_file.read_bytes()
+
+    def failing_replace(source, destination):
+        raise OSError("disque plein")
+
+    monkeypatch.setattr(hub.os, "replace", failing_replace)
+
+    with pytest.raises(OSError, match="disque plein"):
+        hub.write_dataset_pin(hub.DatasetPin(repo_id="someone/data", revision="2" * 40), pin_file)
+
+    assert pin_file.read_bytes() == before
+    assert [path.name for path in tmp_path.iterdir()] == ["models.lock.json"]
+
+
+def test_publishing_the_weights_with_pin_keeps_the_dataset_fields(tmp_path, upload_calls, valid_artifact):
+    pin_file = write_full_pin(tmp_path / "models.lock.json", revision=None)
+
+    hub.publish("classic", tmp_path / "artifacts", pin_file, pin=True)
+
+    assert hub.pinned_revision(pin_file) == REVISION
+    assert hub.read_dataset_pin(pin_file) == hub.DatasetPin("someone/data", DATASET_REVISION)

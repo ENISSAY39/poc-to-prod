@@ -5,6 +5,12 @@ Les artefacts (ADR-0007) vivent dans un repo modèle public du Hub, un dossier p
 (`repo_id` et `revision`) : un commit du code désigne toujours les mêmes poids. Le
 téléchargement se fait à cette révision, sans token et sans Git LFS.
 
+Le même fichier épingle aussi le dataset de réentraînement (ADR-0016), dans un repo dataset privé
+(`dataset_repo_id` et `dataset_revision`, voir `tag_suggest/dataset_hub.py`). Les deux épinglages
+sont indépendants : lire ou écrire les poids ne lit ni ne change les champs du dataset, et
+inversement. Le fichier est toujours réécrit en entier d'un coup (fichier temporaire puis
+remplacement), jamais à moitié.
+
     tag-suggest-publish --model classic [--pin]    # envoie l'artefact local, affiche la révision
     tag-suggest-download [--model M ...] [--dest D]  # télécharge la révision épinglée
 """
@@ -12,8 +18,12 @@ téléchargement se fait à cette révision, sans token et sans Git LFS.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
+import shutil
 import sys
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,9 +63,72 @@ def read_pin(path: str | Path = PIN_FILE) -> Pin:
     return Pin(repo_id=repo_id, revision=revision)
 
 
+@dataclass(frozen=True)
+class DatasetPin:
+    """Le dataset de réentraînement épinglé : `None` tant que rien n'est configuré ou publié."""
+
+    repo_id: str | None
+    revision: str | None
+
+
+def read_dataset_pin(path: str | Path = PIN_FILE) -> DatasetPin:
+    """Lit les champs du dataset (`dataset_repo_id`, `dataset_revision`), tous deux facultatifs.
+
+    Une révision vide ou `null` donne `revision=None`. Les champs des poids ne servent pas ici.
+    """
+    path = Path(path)
+    raw = _read_raw_pin(path)
+    pin = {}
+    for key in ("dataset_repo_id", "dataset_revision"):
+        value = raw.get(key) or None
+        if value is not None and not isinstance(value, str):
+            raise HubError(f"{path} : {key} doit être une chaîne ou null, pas {value!r}")
+        pin[key] = value
+    return DatasetPin(repo_id=pin["dataset_repo_id"], revision=pin["dataset_revision"])
+
+
 def write_pin(pin: Pin, path: str | Path = PIN_FILE) -> None:
-    data = {"repo_id": pin.repo_id, "revision": pin.revision}
-    Path(path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    """Écrit `repo_id` et `revision` des poids, sans toucher aux autres champs du fichier."""
+    _update_pin_file(Path(path), {"repo_id": pin.repo_id, "revision": pin.revision})
+
+
+def write_dataset_pin(pin: DatasetPin, path: str | Path = PIN_FILE) -> None:
+    """Écrit `dataset_repo_id` et `dataset_revision`, sans toucher aux autres champs du fichier."""
+    _update_pin_file(Path(path), {"dataset_repo_id": pin.repo_id, "dataset_revision": pin.revision})
+
+
+def _read_raw_pin(path: Path) -> dict:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("un objet JSON est attendu")
+    except (OSError, ValueError) as error:
+        raise HubError(f"{path} est illisible ou incomplet : {error!r}") from None
+    return raw
+
+
+def _update_pin_file(path: Path, updates: dict) -> None:
+    """Fusionne `updates` dans le fichier d'épinglage et le remplace d'un coup.
+
+    Les octets sont écrits tels quels (fin de ligne LF sur toutes les plateformes). Le
+    fichier est écrit à côté puis renommé : une erreur en route laisse l'ancien fichier intact.
+    """
+    raw = _read_raw_pin(path) if path.exists() else {}
+    raw.update(updates)
+    content = (json.dumps(raw, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        if path.exists():
+            shutil.copymode(path, temporary)  # `mkstemp` crée le fichier en 0600
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
 
 
 def pinned_revision(path: str | Path = PIN_FILE) -> str | None:
@@ -116,7 +189,7 @@ def publish(
     )
     revision = commit.oid
     if pin:
-        write_pin(Pin(repo_id=target.repo_id, revision=revision), pin_path)
+        write_pin(Pin(repo_id=target.repo_id, revision=revision), pin_path)  # ne touche que les poids
     return revision
 
 

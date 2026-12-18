@@ -53,7 +53,8 @@ tag_suggest/              the single Python package (ADR-0006)
   prepare.py              retraining dataset: sources -> common format -> train / validation / historical and recent tests (ADR-0016)
   stackexchange.py        collection of posts through the Stack Exchange API (resumable, frozen recent test)
   paths.py                default paths (CSV, artifacts, dataset), relative to the repository root
-  hub.py                  publish / download the artifacts on the HF Hub (ADR-0003)
+  hub.py                  publish / download the artifacts on the HF Hub, and read / write models.lock.json (ADR-0003)
+  dataset_hub.py          tag-suggest-dataset: publish / download the retraining dataset in a private dataset repo of the Hub (ADR-0016)
   models/
     classic.py            classic model
     bert.py               BERT model (same interface: fit / suggest(titles, k))
@@ -182,7 +183,7 @@ The retraining folders `data-prof/` (the teacher's file) and `data/` (prepared d
 
 ### Model weights on the Hub
 
-`models.lock.json`, at the repository root, pins what the code deploys: the `repo_id` of the model repo and the `revision` (commit sha) of the weights. `tag-suggest-download [--model classic|bert] [--dest DIR]` downloads both model folders (or only the chosen ones) at that revision, and fails with "aucune révision épinglée" while `revision` is empty. The Docker image downloads the same revision at build time (`docker/download_weights.py`, same logic without importing the package, to keep the weights layer independent from the code). `tag_suggest.hub.pinned_revision()` returns the pinned revision in Python.
+`models.lock.json`, at the repository root, pins what the code deploys: the `repo_id` of the model repo and the `revision` (commit sha) of the weights. It also pins the retraining dataset (`dataset_repo_id`, `dataset_revision`, see "Retraining dataset on the Hub"); the weights commands, the CI, the deploy workflow and the image build read `repo_id` and `revision` only, without a token, whether the dataset fields are absent, `null` or set. Pinning the dataset changes the file, so the weights layer of the image is rebuilt once. `tag-suggest-download [--model classic|bert] [--dest DIR]` downloads both model folders (or only the chosen ones) at that revision, and fails with "aucune révision épinglée" while `revision` is empty. The Docker image downloads the same revision at build time (`docker/download_weights.py`, same logic without importing the package, to keep the weights layer independent from the code). `tag_suggest.hub.pinned_revision()` returns the pinned revision in Python.
 
 After a training, publish the new artifact and pin the revision:
 
@@ -200,6 +201,20 @@ One-time setup, by the repository owner (the code never creates the repo):
 2. `uv run hf auth login` (a token with write access to that repo), or set `HF_TOKEN`;
 3. run `tag-suggest-publish --model classic` and `--model bert` once, with `--pin` on the last one;
 4. commit `models.lock.json`.
+
+### Retraining dataset on the Hub
+
+The prepared dataset (`data/dataset/`, see "Training on a prepared dataset") is versioned in a **private** dataset repo of the Hub (ADR-0016): it contains the teacher's file, which is not republished without their agreement. The repo is created by hand, in private, and its name is written in `dataset_repo_id` of `models.lock.json` (`ENISSAY3934/tag-suggest-data`); `dataset_revision` is the commit to use, `null` until the first publication. The code never creates the repo.
+
+```bash
+uv run tag-suggest-dataset publish --pin    # sends data/dataset/ as it is, prints the Hub revision, writes it in models.lock.json
+git diff models.lock.json                    # then commit dataset_revision
+uv run tag-suggest-dataset download          # fetches the pinned revision into data/dataset/ (replaces the files there)
+```
+
+`publish` refuses an invalid dataset (`prepare.read_dataset` checks the files against the fingerprint of `dataset.json`), a repo that cannot be found (it says to create it by hand, in private) and a **public** repo (checked through the Hub API before any upload). The folder is sent whole, with no list of files: a file added to the dataset (such as the recent test) follows without any code change, and the commit mirrors the folder exactly (data files removed locally are removed on the Hub; the dataset card `README.md` of the repo is kept). Only `data/dataset/` is published, never the raw collection cache or `data-prof/`. Both commands need your Hub token (`HF_TOKEN` or `hf auth login`), even `download`, since the repo is private; without a token, or without a pinned `dataset_revision`, they stop with a message saying what to do. `--pin` only writes `dataset_revision` (`tag-suggest-publish --pin` only writes the weights fields), atomically: a failure leaves the file as it was.
+
+Two revisions, two roles. The **Hub revision** (commit sha, in `dataset_revision`) says which files to download. The **fingerprint** `sha256:...` of `dataset.json` says which data they hold: it is noted in the manifest of the artifacts trained on it (`data_revision`) and in the message of the published commit, and `download` checks the downloaded files against it.
 
 ### API
 
