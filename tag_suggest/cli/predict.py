@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import argparse
 
-from tag_suggest.cli.train import K
 from tag_suggest.models import MODEL_NAMES, ArtifactError, load_artifact
 from tag_suggest.paths import ARTIFACTS_DIR
+from tag_suggest.training import K
 
 
 def main() -> None:

@@ -13,16 +13,13 @@ un entraînement interrompu depuis le dernier (ADR-0008).
 from __future__ import annotations
 
 import argparse
-import json
 from collections.abc import Sequence
 from pathlib import Path
 
-from tag_suggest import data, metrics, prepare
-from tag_suggest.models import MODEL_NAMES, suggester_class
+from tag_suggest import data, prepare, training
+from tag_suggest.models import MODEL_NAMES
 from tag_suggest.models.checkpoints import CheckpointError
 from tag_suggest.paths import ARTIFACTS_DIR, CHECKPOINTS_DIR
-
-K = 3
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -87,42 +84,21 @@ def main(argv: Sequence[str] | None = None) -> None:
     if data_revision:
         print(f"  données : {data_revision}")
 
-    model = suggester_class(args.model)(dataset.vocabulary)
-    # Seul BERT écrit des checkpoints.
-    options = {"checkpoint_dir": args.checkpoints_dir, "resume": args.resume} if args.model == "bert" else {}
+    output = args.output or ARTIFACTS_DIR / args.model
     try:
-        model.fit(
-            dataset.train["title"].tolist(),
-            dataset.train["tags"].tolist(),
-            dataset.val["title"].tolist(),
-            dataset.val["tags"].tolist(),
-            **options,
+        trained = training.train_and_save(
+            args.model,
+            dataset,
+            output,
+            seed=seed,
+            data_revision=data_revision,
+            checkpoints_dir=args.checkpoints_dir,
+            resume=args.resume,
         )
     except CheckpointError as error:
         raise SystemExit(f"Erreur : {error}") from None
 
-    suggested = metrics.tags_only(model.suggest(dataset.test["title"].tolist(), K))
-    results = {
-        **metrics.evaluate(dataset.test["tags"].tolist(), suggested, dataset.vocabulary, K),
-        **model.summary(),
-        "coverage": dataset.coverage,
-        "vocabulary_size": len(dataset.vocabulary),
-        "seed": seed,
-        **({"data_revision": data_revision} if data_revision else {}),
-        "n_train": len(dataset.train),
-        "n_val": len(dataset.val),
-        "n_test": len(dataset.test),
-    }
-
-    output = args.output or ARTIFACTS_DIR / args.model
-    # Modèle + manifeste (vocabulaire, versions, date, commit, révision des données).
-    model.save(output, data_revision=data_revision)
-    (output / "metrics.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
-    # Permet de vérifier que deux modèles ont été évalués sur le même test set.
-    test_ids = sorted(int(i) for i in dataset.test["post_id"])
-    (output / "test_post_ids.json").write_text(json.dumps(test_ids), encoding="utf-8")
-
-    for name, value in results.items():
+    for name, value in trained.results.items():
         print(f"  {name}: {value}")
     print(f"Sauvegardé dans {output}")
 
