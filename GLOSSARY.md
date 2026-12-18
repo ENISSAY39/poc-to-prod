@@ -79,8 +79,12 @@ _Avoid_: nouveau test
 La condition qu'un nouveau modèle doit remplir pour être publié à la place du modèle en cours. Sans rapport avec le seuil de score d'une suggestion.
 _Avoid_: quality gate, seuil
 
+**Modèle publié**:
+Le modèle de la révision épinglée dans `models.lock.json`, celui qu'un nouveau modèle doit battre. Il est réévalué sur les deux test sets avant chaque comparaison, ses métriques publiées ne sont pas reprises telles quelles.
+_Avoid_: ancien modèle, modèle de production
+
 **Historique des métriques**:
-La liste, versionnée dans le repo, des métriques de chaque modèle réentraîné, accepté ou refusé.
+La liste, versionnée dans le repo (`metrics-history.jsonl`), des métriques de chaque modèle réentraîné, accepté ou refusé : une ligne JSON par modèle et par réentraînement, complétée en ajout seulement.
 _Avoid_: log, journal
 
 **Manifeste**:
