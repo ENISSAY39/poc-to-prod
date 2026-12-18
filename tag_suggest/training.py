@@ -46,20 +46,15 @@ def train_and_save(
     data_revision: str | None = None,
     checkpoints_dir: str | Path | None = None,
     resume: bool = False,
-    hyperparameters=None,
 ) -> TrainedModel:
     """Entraîne `model_name` sur `dataset.train`, l'évalue sur ses tests et écrit l'artefact dans `output`.
 
-    `checkpoints_dir` et `resume` ne valent que pour BERT (ADR-0008) ; `hyperparameters` aussi
-    (`models.bert.Hyperparameters`, par exemple un BERT minuscule local pour les tests). Lève
-    `CheckpointError` si une reprise demandée ne correspond pas à l'entraînement.
+    `checkpoints_dir` et `resume` ne valent que pour BERT (ADR-0008) : lève `CheckpointError` si une
+    reprise demandée ne correspond pas à l'entraînement.
     """
-    if model_name == "bert":
-        options = {"checkpoint_dir": checkpoints_dir, "resume": resume}
-        model = suggester_class("bert")(dataset.vocabulary, hyperparameters=hyperparameters)
-    else:  # le modèle classique n'a ni checkpoint ni hyperparamètre à régler d'ici
-        options = {}
-        model = suggester_class(model_name)(dataset.vocabulary)
+    model = suggester_class(model_name)(dataset.vocabulary)
+    # Seul BERT écrit des checkpoints.
+    options = {"checkpoint_dir": checkpoints_dir, "resume": resume} if model_name == "bert" else {}
     model.fit(
         dataset.train["title"].tolist(),
         dataset.train["tags"].tolist(),

@@ -60,7 +60,7 @@ Un objet qui, pour une liste de titres, produit une suggestion par titre. Le mod
 _Avoid_: prédicteur, moteur
 
 **Réentraînement**:
-L'entraînement de nouveaux modèles sur des données plus nombreuses ou plus récentes, comparés aux modèles publiés avant de les remplacer. Il se lance à la main, jamais depuis l'interface.
+L'entraînement d'un nouveau modèle classique sur des données plus nombreuses ou plus récentes, comparé au modèle publié avant de le remplacer. Il se lance à la main, jamais depuis l'interface. Le modèle BERT n'est pas réentraîné : il n'est pas servi en production.
 _Avoid_: mise à jour du modèle, retraining
 
 **Dataset**:
@@ -80,7 +80,7 @@ La condition qu'un nouveau modèle doit remplir pour être publié à la place d
 _Avoid_: quality gate, seuil
 
 **Modèle publié**:
-Le modèle de la révision épinglée dans `models.lock.json`, celui qu'un nouveau modèle doit battre. Il est réévalué sur les deux test sets avant chaque comparaison, ses métriques publiées ne sont pas reprises telles quelles.
+Le modèle classique de la révision épinglée dans `models.lock.json`, celui qu'un nouveau modèle doit battre (le BERT publié n'est pas concerné, voir **Réentraînement**). Il est réévalué sur les deux test sets avant chaque comparaison, ses métriques publiées ne sont pas reprises telles quelles.
 _Avoid_: ancien modèle, modèle de production
 
 **Historique des métriques**:

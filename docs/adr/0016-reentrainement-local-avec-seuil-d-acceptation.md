@@ -6,10 +6,11 @@ status: accepted
 
 La mise en production est automatique (CI puis déploiement, ADR-0013 et ADR-0014), mais rien ne l'est avant : le test set est retiré au sort à chaque entraînement, `metrics.json` est écrasé, et `tag-suggest-publish` publie un modèle moins bon sans rien dire. Avec plus de données (fichier de l'enseignant, API Stack Exchange), deux entraînements ne seraient plus comparables.
 
-Le réentraînement devient **une seule commande, lancée à la main sur le PC** (BERT demande un GPU). Elle entraîne les deux modèles, évalue le modèle publié et le nouveau sur les mêmes test sets, et, pour chaque modèle accepté, publie les poids, épingle les révisions et ouvre une PR. La suite ne change pas. L'interface ne permet pas de réentraîner.
+Le réentraînement devient **une seule commande, lancée à la main sur le PC**. Elle entraîne le modèle classique, évalue le modèle publié et le nouveau sur les mêmes test sets, et, si le nouveau est accepté, publie les poids, épingle les révisions et ouvre une PR. La suite ne change pas. L'interface ne permet pas de réentraîner.
 
+- **Périmètre : le modèle classique seul.** BERT n'est pas servi en production (ADR-0014) : il n'est ni réentraîné, ni réévalué, ni modifié. Le BERT publié reste tel quel dans la révision épinglée, et `tag-suggest-train --model bert` avec sa reprise (ADR-0008) restent disponibles. L'historique des métriques garde un champ `model` par ligne.
 - **Test sets figés**, jamais utilisés à l'entraînement ni à la validation : le **test historique** (les 386 posts du test set actuel) et le **test récent** (des posts récents de l'API, tirés une seule fois).
-- **Seuil d'acceptation**, par modèle : le F1 micro progresse sur le test récent et ne perd pas plus de 0,01 sur le test historique. Le modèle classique doit aussi tenir en mémoire sur l'offre gratuite. `--force` passe outre, et l'historique le note.
+- **Seuil d'acceptation** : le F1 micro progresse sur le test récent et ne perd pas plus de 0,01 sur le test historique. Le modèle classique doit aussi tenir en mémoire sur l'offre gratuite. `--force` passe outre, et l'historique le note.
 - **Données versionnées** dans un dataset **privé** du HF Hub, dont la révision est épinglée dans `models.lock.json` à côté de celle des poids. Il contient le fichier de l'enseignant, qu'on ne republie pas sans son accord.
 - **Historique des métriques** versionné dans le repo : une ligne par modèle et par réentraînement, acceptée ou refusée. La fiche du modèle sur le Hub en est tirée.
 - **Vocabulaire de tags inchangé** (les 50 tags actuels) pour ce premier réentraînement.

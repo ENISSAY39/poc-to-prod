@@ -56,7 +56,7 @@ tag_suggest/              the single Python package (ADR-0006)
   acceptance.py           acceptance threshold of a new model: a pure decision (ADR-0016)
   memory.py               peak memory of the classic model in a fresh process (no extra dependency)
   history.py              append-only reading / writing of metrics-history.jsonl
-  retrain.py              compare a retrained model with the published one: scores, decision, table, history line
+  retrain.py              compare the retrained classic model with the published one: scores, decision, table, history line
   paths.py                default paths (CSV, artifacts, dataset, history), relative to the repository root
   hub.py                  publish / download the artifacts on the HF Hub, and read / write models.lock.json (ADR-0003)
   dataset_hub.py          tag-suggest-dataset: publish / download the retraining dataset in a private dataset repo of the Hub (ADR-0016)
@@ -69,7 +69,7 @@ tag_suggest/              the single Python package (ADR-0006)
     train.py              tag-suggest-train: training, test evaluation, saving
     prepare.py            tag-suggest-prepare: builds the retraining dataset in data/dataset/
     collect.py            tag-suggest-collect: collects posts from the Stack Exchange API, freezes the recent test
-    retrain.py            tag-suggest-retrain: retrains, compares with the published models, decides, writes the history
+    retrain.py            tag-suggest-retrain: retrains the classic model, compares it with the published one, decides, writes the history
     predict.py            tag-suggest-predict: tag suggestion for one title
   api/
     app.py                FastAPI app (create_app, routes under /api), tag-suggest-api command
@@ -223,34 +223,32 @@ uv run tag-suggest-dataset download          # fetches the pinned revision into 
 
 Two revisions, two roles. The **Hub revision** (commit sha, in `dataset_revision`) says which files to download. The **fingerprint** `sha256:...` of `dataset.json` says which data they hold: it is noted in the manifest of the artifacts trained on it (`data_revision`) and in the message of the published commit, and `download` checks the downloaded files against it.
 
-### Retraining and comparing with the published models
+### Retraining the classic model
 
-`tag-suggest-retrain` is the one command of the retraining (ADR-0016). It is run by hand, on the PC (BERT needs the GPU), from a prepared dataset, and **publishes nothing**: it trains, compares and decides. Publishing the accepted models and opening the pull request come in a later step.
+`tag-suggest-retrain` is the one command of the retraining (ADR-0016). It retrains the **classic model** (TF-IDF + logistic regression) only: BERT is not served in production (ADR-0014), so the published BERT stays as it is in the pinned revision, and an interrupted BERT training is still resumed with `tag-suggest-train --model bert --resume` (see "Resuming a BERT training"). The command is run by hand, from a prepared dataset, and **publishes nothing**: it trains, compares and decides. Publishing an accepted model and opening the pull request come in a later step.
 
 ```bash
-uv run tag-suggest-retrain                       # both models, dataset in data/dataset/
-uv run tag-suggest-retrain --model classic       # one model only (a quick try)
+uv run tag-suggest-retrain                       # dataset in data/dataset/, a few tens of seconds on CPU
 uv run tag-suggest-retrain --download-dataset    # first fetch the pinned dataset from the Hub (token needed)
-uv run tag-suggest-retrain --model bert --resume # resume an interrupted BERT training (ADR-0008)
 ```
 
-For each model, the command:
+The command:
 
-1. downloads the **published model** (the revision pinned in `models.lock.json`, no token) into `data/retrain/published/`; with no pinned revision it stops before training anything;
+1. downloads the **published classic model** (the revision pinned in `models.lock.json`, no token) into `data/retrain/published/`; with no pinned revision it stops before training anything;
 2. evaluates it on the two frozen test sets of the dataset, the **historical test** and the **recent test**, with the functions of `metrics.py` (precision@3, recall@3, micro and macro F1);
-3. trains the new model on the dataset (same `fit` as `tag-suggest-train`) and writes its artifact into `data/retrain/candidates/<model>/` (never into `lab1/artifacts/`; this folder is laid out like an artifacts folder, so the publication step can send it as it is);
+3. trains the new model on the dataset (same `fit` as `tag-suggest-train`) and writes its artifact into `data/retrain/candidates/classic/` (never into `lab1/artifacts/`; this folder is laid out like an artifacts folder, so the publication step can send it as it is);
 4. evaluates the new model on the same two tests and prints the old against new table with the decision;
-5. appends one line per model to `metrics-history.jsonl` (once all models are done, so an interrupted run writes nothing).
+5. appends one line to `metrics-history.jsonl`.
 
-**Acceptance threshold**, per model, so one model never blocks the other: the new micro-F1 must be **strictly better on the recent test** and lose **at most 0.01 on the historical test**. The classic model must also stay under **300 MB** of peak memory (`--memory-limit-mb`). The bounds are exact: a tie on the recent test is a refusal, a loss of exactly 0.01 on the historical test is accepted (floats are compared with a tolerance of 1e-9). Without a recent test (dataset of format version 1, or nothing collected yet) the threshold cannot be judged: the model is refused, and the reason says so. The decision and its reason are printed and written to the history.
+**Acceptance threshold**: the new micro-F1 must be **strictly better on the recent test** and lose **at most 0.01 on the historical test**, and the peak memory must stay under **300 MB** (`--memory-limit-mb`). The bounds are exact: a tie on the recent test is a refusal, a loss of exactly 0.01 on the historical test is accepted (floats are compared with a tolerance of 1e-9). Without a recent test (dataset of format version 1, or nothing collected yet) the threshold cannot be judged: the model is refused, and the reason says so. The decision and its reason are printed and written to the history.
 
-**Memory** (classic model): a fresh Python process loads the new artifact with the common loader and makes the model suggest tags for 1,000 titles of the dataset, then reads its own peak resident memory (`/proc/self/status` on Linux, `GetProcessMemoryInfo` on Windows, no extra dependency). A fresh process, not the retraining one, which has already loaded torch and pandas. Measure any artifact by hand with `uv run python -m tag_suggest.memory lab1/artifacts/classic < titles.json` (a JSON list of titles). On the published classic model, the peak is about 191 MB on Windows. The service limit is 512 MB (ADR-0014): to confront the number with the container, build the image and run `docker run -m 512m ...` then `docker stats` (ADR-0014 measured about 238 MB for the whole container during a batch of 1,000 titles). A measure that fails refuses the model; it never lets it through.
+**Memory**: a fresh Python process loads the new artifact with the common loader and makes the model suggest tags for 1,000 titles of the dataset, then reads its own peak resident memory (`/proc/self/status` on Linux, `GetProcessMemoryInfo` on Windows, no extra dependency). A fresh process, not the retraining one, which has already loaded pandas and the model being trained. Measure any artifact by hand with `uv run python -m tag_suggest.memory lab1/artifacts/classic < titles.json` (a JSON list of titles). On the published classic model, the peak is about 191 MB on Windows. The service limit is 512 MB (ADR-0014): to confront the number with the container, build the image and run `docker run -m 512m ...` then `docker stats` (ADR-0014 measured about 238 MB for the whole container during a batch of 1,000 titles). A measure that fails refuses the model; it never lets it through.
 
-**History** (`metrics-history.jsonl`, at the repository root, versioned): JSON Lines, one line per model and per retraining, accepted or refused: date, Git commit, data (`revision` = fingerprint of the dataset, `hub_revision` = pinned Hub commit or `null`), `baseline_revision` (the published weights compared with), the four metrics of the old and the new model on each test, peak memory, `decision` (`accepted` / `refused`), `reason`, `forced` (always `false` for now) and `published_revision` (`null` until a model is published). The file is only appended to: the past lines keep their exact bytes, with `\n` line endings on every platform. A line of refusal stays in the local file; commit it when you want.
+**History** (`metrics-history.jsonl`, at the repository root, versioned): JSON Lines, one line per model and per retraining, accepted or refused (`model` is always `classic` for now): date, Git commit, data (`revision` = fingerprint of the dataset, `hub_revision` = pinned Hub commit or `null`), `baseline_revision` (the published weights compared with), the four metrics of the old and the new model on each test, peak memory, `decision` (`accepted` / `refused`), `reason`, `forced` (always `false` for now) and `published_revision` (`null` until a model is published). The file is only appended to: the past lines keep their exact bytes, with `\n` line endings on every platform. A line of refusal stays in the local file; commit it when you want.
 
-**`metrics.json`** of the new artifacts keeps its current keys (they are the historical test, as before) and adds the recent test in a separate object, `recent_test` (the four metrics and `n_test`). `GET /api/models` serves the file as it is and the interface table only reads the four top-level metrics: neither changes.
+**`metrics.json`** of the new artifact keeps its current keys (they are the historical test, as before) and adds the recent test in a separate object, `recent_test` (the four metrics and `n_test`). `GET /api/models` serves the file as it is and the interface table only reads the four top-level metrics: neither changes.
 
-Options: `--dataset`, `--work-dir` (default `data/retrain/`, ignored by Git and Docker), `--pin-file`, `--history`, `--checkpoints-dir` (default `checkpoints/bert/`), `--bert-pretrained` and `--bert-max-epochs` (a local or smaller BERT, for trials). Hub failures, a missing dataset or a published model with another tag vocabulary stop the command with a message (`Erreur : ...`); a refusal is not an error.
+Options: `--dataset`, `--work-dir` (default `data/retrain/`, ignored by Git and Docker), `--pin-file`, `--history`, `--memory-limit-mb`. Hub failures, a missing dataset or a published model with another tag vocabulary stop the command with a message (`Erreur : ...`); a refusal is not an error.
 
 ### API
 

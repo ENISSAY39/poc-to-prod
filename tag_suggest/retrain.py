@@ -1,10 +1,13 @@
-"""Réentraîner un modèle et le comparer au modèle publié (ADR-0016) : tout sauf la ligne de commande.
+"""Réentraîner le modèle classique et le comparer au modèle publié (ADR-0016), sans la ligne de commande.
 
-Pour un modèle, `retrain_model` évalue le modèle publié sur les deux test sets du dataset (historique
-et récent), entraîne le nouveau modèle sur le même dataset, l'évalue de même, mesure la mémoire du
-modèle classique, puis applique le seuil d'acceptation (`acceptance.decide`). Rien n'est publié : le
-résultat est un `ModelOutcome`, qui dit où est l'artefact du nouveau modèle et ce qui a été décidé. La
-publication, quand elle existera, n'aura qu'à lire ces `ModelOutcome`.
+Seul le modèle classique est réentraîné : BERT n'est pas servi en production (ADR-0014), le BERT publié
+reste tel qu'il est dans la révision épinglée.
+
+`retrain_model` évalue le modèle publié sur les deux test sets du dataset (historique et récent),
+entraîne le nouveau modèle sur le même dataset, l'évalue de même, mesure sa mémoire, puis applique le
+seuil d'acceptation (`acceptance.decide`). Rien n'est publié : le résultat est un `ModelOutcome`, qui
+dit où est l'artefact du nouveau modèle et ce qui a été décidé. La publication, quand elle existera,
+n'aura qu'à lire ce `ModelOutcome`.
 
 Les mêmes fonctions de `metrics.py` jugent l'ancien et le nouveau modèle, sur les mêmes posts.
 """
@@ -12,7 +15,6 @@ Les mêmes fonctions de `metrics.py` jugent l'ancien et le nouveau modèle, sur 
 from __future__ import annotations
 
 import itertools
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,7 @@ from tag_suggest import acceptance, memory, prepare, training
 from tag_suggest.models import ArtifactError, load_artifact
 from tag_suggest.models.artifact import read_manifest
 
+MODEL = "classic"  # le seul modèle réentraîné ; c'est aussi le champ `model` de l'historique
 METRIC_NAMES = ("precision@3", "recall@3", "f1_micro", "f1_macro")
 MEMORY_TITLES = 1000  # titres traités par le processus de mesure de la mémoire
 
@@ -46,7 +49,7 @@ class ModelOutcome:
     old: Scores
     new: Scores
     decision: acceptance.Decision
-    memory_mb: float | None = None  # pic mémoire du modèle classique ; `None` : non mesuré (BERT)
+    memory_mb: float | None = None  # pic mémoire ; `None` si la mesure a échoué (le modèle est alors refusé)
     forced: bool = False  # passé outre le refus (`--force`)
     published_revision: str | None = None  # révision du Hub, une fois le modèle publié
 
@@ -84,41 +87,29 @@ def memory_titles(dataset: prepare.PreparedDataset, count: int = MEMORY_TITLES) 
 
 
 def retrain_model(
-    model: str,
     dataset: prepare.PreparedDataset,
     *,
     published_dir: Path,
     candidates_dir: Path,
-    checkpoints_dir: Path | None = None,
-    resume: bool = False,
-    hyperparameters=None,
     memory_limit_mb: float = acceptance.MEMORY_LIMIT_MB,
 ) -> ModelOutcome:
-    """Compare un nouveau modèle à son modèle publié (`published_dir/<model>`) et décide.
+    """Compare un nouveau modèle classique au modèle publié (`published_dir/classic`) et décide.
 
-    Le nouvel artefact est écrit dans `candidates_dir/<model>`, jamais dans `lab1/artifacts/`.
+    Le nouvel artefact est écrit dans `candidates_dir/classic`, jamais dans `lab1/artifacts/`.
     """
     # D'abord : un modèle publié inutilisable doit échouer avant un long entraînement.
-    old = score_published(published_dir / model, dataset)
-    candidate = candidates_dir / model
+    old = score_published(published_dir / MODEL, dataset)
+    candidate = candidates_dir / MODEL
     trained = training.train_and_save(
-        model,
-        dataset,
-        candidate,
-        seed=dataset.seed,
-        data_revision=dataset.revision,
-        checkpoints_dir=checkpoints_dir,
-        resume=resume,
-        hyperparameters=hyperparameters,
+        MODEL, dataset, candidate, seed=dataset.seed, data_revision=dataset.revision
     )
     new = Scores(historical=trained.historical, recent=trained.recent)
 
     peak_mb, memory_error = None, None
-    if model == "classic":  # BERT n'est pas servi en ligne (ADR-0014) : seul le classique a une limite
-        try:
-            peak_mb = memory.measure_peak_memory(candidate, memory_titles(dataset)).peak_mb
-        except memory.MemoryMeasureError as error:
-            memory_error = str(error)
+    try:
+        peak_mb = memory.measure_peak_memory(candidate, memory_titles(dataset)).peak_mb
+    except memory.MemoryMeasureError as error:
+        memory_error = str(error)
 
     decision = acceptance.decide(
         old_historical=old.historical["f1_micro"],
@@ -130,7 +121,7 @@ def retrain_model(
         memory_error=memory_error,
     )
     return ModelOutcome(
-        model=model, candidate_dir=candidate, old=old, new=new, decision=decision, memory_mb=peak_mb
+        model=MODEL, candidate_dir=candidate, old=old, new=new, decision=decision, memory_mb=peak_mb
     )
 
 
@@ -191,8 +182,3 @@ def history_record(
         "forced": outcome.forced,
         "published_revision": outcome.published_revision,
     }
-
-
-def selected_models(names: Sequence[str] | None, all_names: Sequence[str]) -> list[str]:
-    """Les modèles à réentraîner, dans l'ordre canonique, sans doublon (tous si `names` est vide)."""
-    return [name for name in all_names if not names or name in names]

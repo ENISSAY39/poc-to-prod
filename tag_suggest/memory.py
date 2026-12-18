@@ -3,7 +3,7 @@
 Le service gratuit est limité à 512 Mo (ADR-0014) : un nouveau modèle classique ne doit pas être plus
 gourmand que ce qu'il y tient. `measure_peak_memory` lance un interpréteur Python tout neuf qui charge
 l'artefact avec le chargeur commun et traite des titres, puis lit son propre pic de mémoire résidente.
-Un processus neuf, et non le processus de réentraînement : celui-ci a déjà chargé torch, pandas et le
+Un processus neuf, et non le processus de réentraînement : celui-ci a déjà chargé pandas et le
 modèle en cours d'entraînement, ce qui fausserait la mesure.
 
 Aucune dépendance en plus : le pic se lit dans `/proc/self/status` (Linux, `VmHWM`), par
