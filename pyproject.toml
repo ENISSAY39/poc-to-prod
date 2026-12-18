@@ -32,6 +32,7 @@ tag-suggest-predict = "tag_suggest.cli.predict:main"
 tag-suggest-api = "tag_suggest.api.app:main"
 tag-suggest-publish = "tag_suggest.hub:publish_main"
 tag-suggest-download = "tag_suggest.hub:download_main"
+tag-suggest-dataset = "tag_suggest.dataset_hub:main"
 
 [dependency-groups]
 dev = [
