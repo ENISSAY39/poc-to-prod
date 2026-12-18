@@ -13,6 +13,7 @@ Le réentraînement devient **une seule commande, lancée à la main sur le PC**
 - **Seuil d'acceptation** : le F1 micro progresse sur le test récent et ne perd pas plus de 0,01 sur le test historique. Le modèle classique doit aussi tenir en mémoire sur l'offre gratuite. `--force` passe outre, et l'historique le note.
 - **Données versionnées** dans un dataset **privé** du HF Hub, dont la révision est épinglée dans `models.lock.json` à côté de celle des poids. Il contient le fichier de l'enseignant, qu'on ne republie pas sans son accord.
 - **Historique des métriques** versionné dans le repo : une ligne par modèle et par réentraînement, acceptée ou refusée. La fiche du modèle sur le Hub en est tirée.
+- **Publication et PR** : un modèle accepté (ou `--force`, noté dans l'historique) est publié avec la fiche du repo des poids en un commit du Hub qui ne remplace que `classic/` (le BERT publié reste dans la révision épinglée), puis épinglé, noté dans l'historique, et committé seul avec l'historique sur une nouvelle branche datée dont la PR (ouverte avec `gh`) montre le tableau ancien contre nouveau. Un modèle refusé ne produit pas de PR : sa ligne reste dans l'historique local. La commande refuse de démarrer si les fichiers qu'elle committe sont déjà modifiés ou si on n'est pas sur la branche visée. `--no-publish` fait un essai sans aucune écriture.
 - **Vocabulaire de tags inchangé** (les 50 tags actuels) pour ce premier réentraînement.
 
 ## Considered Options

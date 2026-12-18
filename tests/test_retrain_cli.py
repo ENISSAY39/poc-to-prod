@@ -1,13 +1,13 @@
-"""`tag-suggest-retrain` (ADR-0016) : entraîner, comparer au modèle publié, décider, sans rien publier.
+"""`tag-suggest-retrain` (ADR-0016) : entraîner, comparer au modèle publié, décider.
 
 Seul le modèle classique est réentraîné : BERT n'est pas servi en production (ADR-0014), son
 entraînement et sa reprise restent ceux de `tag-suggest-train` (`test_bert_checkpoints.py`).
 
 Le seam est le point d'entrée de la commande (`retrain.main`), sur un petit dataset préparé dans
-`tmp_path`, avec le vrai modèle classique. Le Hub est remplacé par des enregistreurs :
-`snapshot_download` copie des « modèles publiés » préparés par le test, `upload_folder` est interdit
-(rien ne doit être publié, c'est le ticket suivant). Le processus de mesure de la mémoire est remplacé
-aussi, sauf dans le test qui le vise : un vrai sous-processus coûte quelques secondes.
+`tmp_path`, avec le vrai modèle classique. Le Hub, `gh` et Git sont remplacés ou isolés comme le dit
+`retrain_support.py` ; la publication et la PR ont leurs tests dans `test_retrain_publish.py`. Le
+processus de mesure de la mémoire est remplacé aussi, sauf dans le test qui le vise : un vrai
+sous-processus coûte quelques secondes.
 """
 
 from __future__ import annotations
@@ -18,167 +18,20 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from retrain_support import (
+    DATASET_REVISION,
+    VOCABULARY,
+    WEIGHTS_REVISION,
+    make_posts,
+    publish_same_classic,
+    publish_weak_classic,
+    title,
+)
 
-from tag_suggest import acceptance, dataset_hub, hub, memory, metrics, prepare
-from tag_suggest.cli import retrain as retrain_cli
-from tag_suggest.cli import train as train_cli
+from tag_suggest import acceptance, dataset_hub, metrics, prepare
 from tag_suggest.models import load_artifact
 from tag_suggest.models.artifact import read_manifest
 from tag_suggest.models.classic import ClassicSuggester
-
-VOCABULARY = ["python", "java", "c#", "go", "ruby", "rust"]
-PHRASES = {
-    "python": "how to sort a python list",
-    "java": "java stream filter example",
-    "c#": "c# linq group by query",
-    "go": "go goroutine channel select",
-    "ruby": "ruby block yield proc",
-    "rust": "rust borrow checker lifetime",
-}
-WEIGHTS_REVISION = "0123456789abcdef0123456789abcdef01234567"
-DATASET_REVISION = "fedcba9876543210fedcba9876543210fedcba98"
-
-
-def title(tag: str, i: int) -> str:
-    return f"{PHRASES[tag]} number {i}"
-
-
-def make_posts() -> tuple[pd.DataFrame, list[int], list[int]]:
-    """20 posts par tag (les 3 premiers forment le test historique) et 2 posts récents par tag."""
-    rows, historical, recent = [], [], []
-    for t, tag in enumerate(VOCABULARY):
-        for i in range(20):
-            post_id = 1 + 20 * t + i
-            rows.append((post_id, None, title(tag, i), [tag], "lab1"))
-            if i < 3:
-                historical.append(post_id)
-        for i in range(2):
-            post_id = 1001 + 2 * t + i
-            rows.append((post_id, "2026-03-01T00:00:00+00:00", title(tag, 100 + i), [tag], "api"))
-            recent.append(post_id)
-    return pd.DataFrame(rows, columns=prepare.COLUMNS), historical, recent
-
-
-@pytest.fixture
-def dataset(tmp_path):
-    posts, historical, recent = make_posts()
-    prepared = prepare.prepare_dataset(posts, VOCABULARY, historical, seed=5, recent_test_ids=recent)
-    prepare.write_dataset(prepared, tmp_path / "dataset")
-    return prepared
-
-
-def write_lock(path: Path, revision=WEIGHTS_REVISION, dataset_revision=DATASET_REVISION) -> Path:
-    path.write_text(
-        json.dumps(
-            {
-                "repo_id": "someone/models",
-                "revision": revision,
-                "dataset_repo_id": "someone/data",
-                "dataset_revision": dataset_revision,
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    return path
-
-
-@pytest.fixture
-def hub_fake(tmp_path, monkeypatch):
-    """Le Hub remplacé : `published` est ce qu'il sert, `downloads` ce qu'on lui demande."""
-    published = tmp_path / "hub" / "published"
-    published.mkdir(parents=True)
-    downloads, uploads = [], []
-
-    def snapshot_download(**kwargs):
-        downloads.append(kwargs)
-        for pattern in kwargs["allow_patterns"]:
-            name = pattern.split("/")[0]
-            shutil.copytree(published / name, Path(kwargs["local_dir"]) / name, dirs_exist_ok=True)
-        return kwargs["local_dir"]
-
-    def forbidden(**kwargs):
-        uploads.append(kwargs)
-        raise AssertionError("rien ne doit être publié par ce ticket")
-
-    monkeypatch.setattr(hub, "snapshot_download", snapshot_download)
-    monkeypatch.setattr(hub, "upload_folder", forbidden)
-    monkeypatch.setattr(dataset_hub, "upload_folder", forbidden)
-    return type("HubFake", (), {"published": published, "downloads": downloads, "uploads": uploads})
-
-
-def publish_weak_classic(hub_fake, dataset) -> None:
-    """Un modèle classique publié qui apprend les mauvais tags (chaque tag est décalé d'un cran)."""
-    next_tag = {tag: VOCABULARY[(i + 1) % len(VOCABULARY)] for i, tag in enumerate(VOCABULARY)}
-    shifted = [[next_tag[tags[0]]] for tags in dataset.train["tags"]]
-    ClassicSuggester(VOCABULARY, C_grid=(1,)).fit(
-        dataset.train["title"].tolist(), shifted, dataset.val["title"].tolist(), dataset.val["tags"].tolist()
-    ).save(hub_fake.published / "classic", data_revision="sha256:old-data")
-
-
-def publish_same_classic(hub_fake, tmp_path, dataset) -> None:
-    """Un modèle classique publié entraîné comme le nouveau : exactement les mêmes métriques."""
-    output = hub_fake.published / "classic"
-    train_cli.main(["--model", "classic", "--dataset", str(tmp_path / "dataset"), "--output", str(output)])
-
-
-@pytest.fixture
-def memory_fake(monkeypatch):
-    """Le sous-processus de mesure remplacé : renvoie `peak_mb` et note ce qu'on lui a demandé."""
-    calls = []
-
-    class Probe:
-        peak_mb = 150.0
-        error: str | None = None
-
-    def measure(artifact_dir, titles):
-        calls.append((Path(artifact_dir), list(titles)))
-        if Probe.error:
-            raise memory.MemoryMeasureError(Probe.error)
-        return memory.PeakMemory(peak_mb=Probe.peak_mb, titles=len(titles))
-
-    real_measure = memory.measure_peak_memory
-    monkeypatch.setattr(memory, "measure_peak_memory", measure)
-    Probe.calls = calls
-    Probe.use_the_real_process = staticmethod(
-        lambda: monkeypatch.setattr(memory, "measure_peak_memory", real_measure)
-    )
-    return Probe
-
-
-class Bench:
-    """Un réentraînement prêt à lancer : tous les chemins sont dans `tmp_path`."""
-
-    def __init__(self, tmp_path):
-        self.dataset_dir = tmp_path / "dataset"
-        self.work_dir = tmp_path / "work"
-        self.lock = write_lock(tmp_path / "models.lock.json")
-        self.history = tmp_path / "metrics-history.jsonl"
-
-    def run(self, *extra: str) -> None:
-        retrain_cli.main(
-            [
-                "--dataset", str(self.dataset_dir),
-                "--work-dir", str(self.work_dir),
-                "--pin-file", str(self.lock),
-                "--history", str(self.history),
-                *extra,
-            ]
-        )  # fmt: skip
-
-    @property
-    def candidate(self) -> Path:
-        return self.work_dir / "candidates" / "classic"
-
-    def history_lines(self) -> list[dict]:
-        content = self.history.read_bytes().decode("utf-8")
-        return [json.loads(line) for line in content.split("\n") if line]
-
-
-@pytest.fixture
-def bench(tmp_path, dataset, hub_fake, memory_fake):
-    return Bench(tmp_path)
 
 
 def evaluate(artifact: Path, posts: pd.DataFrame) -> dict[str, float]:
@@ -190,16 +43,13 @@ def evaluate(artifact: Path, posts: pd.DataFrame) -> dict[str, float]:
 # --- accepter ou refuser ------------------------------------------------------------------------
 
 
-def test_a_better_model_is_accepted_and_nothing_is_published(bench, hub_fake, dataset, capsys):
+def test_a_better_model_is_accepted(bench, hub_fake, dataset, capsys):
     publish_weak_classic(hub_fake, dataset)
-    lock_before = bench.lock.read_bytes()
 
     bench.run()
 
     (line,) = bench.history_lines()
     assert (line["model"], line["decision"], line["forced"]) == ("classic", "accepted", False)
-    assert hub_fake.uploads == []
-    assert bench.lock.read_bytes() == lock_before  # la révision épinglée n'a pas bougé
     assert "accepté" in capsys.readouterr().out
 
 
@@ -212,6 +62,7 @@ def test_a_model_no_better_than_the_published_one_is_refused_with_its_reason(
 
     (line,) = bench.history_lines()
     assert line["decision"] == "refused"
+    assert line["published_revision"] is None
     assert "récent" in line["reason"]
     output = capsys.readouterr().out
     assert "refusé" in output
@@ -270,9 +121,13 @@ def test_the_history_line_says_when_on_which_code_and_on_which_data(bench, hub_f
     (line,) = bench.history_lines()
     assert line["date"][:2] == "20" and "T" in line["date"]  # ISO 8601
     assert line["commit"] == read_manifest(bench.candidate).git_commit
-    assert line["data"] == {"revision": dataset.revision, "hub_revision": DATASET_REVISION}
+    assert line["data"] == {
+        "revision": dataset.revision,
+        "hub_revision": DATASET_REVISION,
+        "newest_post": "2026-03-01",  # le post daté le plus récent : la date des données
+    }
     assert line["baseline_revision"] == WEIGHTS_REVISION  # le modèle publié auquel on a comparé
-    assert line["published_revision"] is None  # rien n'est publié à ce stade
+    assert line["published_revision"] == hub_fake.head  # accepté : publié, la révision obtenue est notée
     assert line["reason"]
 
 
@@ -395,17 +250,17 @@ def test_a_dataset_without_recent_test_gives_a_refusal_that_says_why(
 
 
 def test_it_works_while_the_dataset_is_not_pinned_on_the_hub_yet(bench, hub_fake, dataset):
-    write_lock(bench.lock, dataset_revision=None)
+    bench.set_lock(dataset_revision=None)
     publish_weak_classic(hub_fake, dataset)
 
     bench.run()
 
     (line,) = bench.history_lines()
-    assert line["data"] == {"revision": dataset.revision, "hub_revision": None}
+    assert line["data"] == {"revision": dataset.revision, "hub_revision": None, "newest_post": "2026-03-01"}
 
 
 def test_without_a_pinned_weights_revision_it_stops_before_training(bench, hub_fake, dataset):
-    write_lock(bench.lock, revision=None)
+    bench.set_lock(revision=None)
     publish_weak_classic(hub_fake, dataset)
 
     with pytest.raises(SystemExit, match="aucune révision épinglée"):
@@ -452,10 +307,11 @@ def test_the_dataset_can_be_downloaded_from_the_hub_first(bench, hub_fake, datas
 
 
 def test_a_second_retraining_appends_to_the_history_without_touching_the_first_lines(
-    bench, hub_fake, dataset
+    bench, hub_fake, dataset, tmp_path
 ):
-    publish_weak_classic(hub_fake, dataset)
-    bench.run()
+    publish_same_classic(hub_fake, tmp_path, dataset)
+    bench.run()  # refusé : la ligne reste dans le fichier local
+    bench.repo.commit_all("Keep the refusal line")  # que le mainteneur committe quand il veut
     first = bench.history.read_bytes()
 
     bench.run()

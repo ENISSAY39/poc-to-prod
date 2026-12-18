@@ -24,11 +24,11 @@ import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from huggingface_hub import snapshot_download, upload_folder
+from huggingface_hub import get_token, snapshot_download, upload_folder
 from huggingface_hub.errors import HfHubHTTPError
 
 from tag_suggest.models import MODEL_NAMES, ArtifactError, load_artifact
@@ -110,12 +110,21 @@ def _read_raw_pin(path: Path) -> dict:
 def _update_pin_file(path: Path, updates: dict) -> None:
     """Fusionne `updates` dans le fichier d'épinglage et le remplace d'un coup.
 
-    Les octets sont écrits tels quels (fin de ligne LF sur toutes les plateformes). Le
-    fichier est écrit à côté puis renommé : une erreur en route laisse l'ancien fichier intact.
+    Les octets sont écrits tels quels (fin de ligne LF sur toutes les plateformes). Une erreur en
+    route laisse l'ancien fichier intact.
     """
     raw = _read_raw_pin(path) if path.exists() else {}
     raw.update(updates)
-    content = (json.dumps(raw, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    _replace_file(path, (json.dumps(raw, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def restore_pin(content: bytes, path: str | Path = PIN_FILE) -> None:
+    """Remet le fichier d'épinglage à `content`, octet pour octet (un retour en arrière), d'un coup."""
+    _replace_file(Path(path), content)
+
+
+def _replace_file(path: Path, content: bytes) -> None:
+    """Remplace `path` par `content` d'un coup : écrit à côté, puis renommé, donc jamais à moitié écrit."""
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(descriptor, "wb") as file:
@@ -191,6 +200,56 @@ def publish(
     if pin:
         write_pin(Pin(repo_id=target.repo_id, revision=revision), pin_path)  # ne touche que les poids
     return revision
+
+
+def require_token() -> None:
+    """Échoue tout de suite sans token du Hub : mieux vaut le savoir avant d'entraîner."""
+    if not get_token():
+        raise HubError(
+            "aucun token du Hub : la publication des poids en demande un (écriture sur le repo des poids). "
+            "Définissez HF_TOKEN ou lancez `hf auth login`, ou ajoutez --no-publish pour un essai"
+        )
+
+
+def publish_models(
+    artifacts: Mapping[str, str | Path],
+    *,
+    card: str | None = None,
+    pin_path: str | Path = PIN_FILE,
+) -> str:
+    """Envoie les artefacts de `artifacts` (modèle -> dossier) et la fiche du repo en **un seul commit**.
+
+    Seuls les dossiers des modèles donnés sont remplacés (leurs fichiers périmés disparaissent) : les
+    autres modèles du repo (le BERT quand on ne publie que le classique) et le reste du repo restent tels
+    quels, donc la révision obtenue contient toujours les deux modèles. `card` est le texte du
+    `README.md` du repo. Chaque artefact est d'abord ouvert avec le chargeur commun : un artefact invalide
+    n'est pas publié. Le token est celui de l'utilisateur (`HF_TOKEN` ou `hf auth login`). Ne change pas
+    le fichier d'épinglage : c'est à l'appelant d'épingler la révision renvoyée.
+    """
+    for directory in artifacts.values():
+        try:
+            load_artifact(Path(directory))
+        except ArtifactError as error:
+            raise HubError(f"{directory} n'est pas un artefact valide, rien n'est publié : {error}") from None
+
+    target = read_pin(pin_path)
+    # Le commit est décrit par un dossier : un sous-dossier par modèle, et la fiche à la racine.
+    with tempfile.TemporaryDirectory(prefix="tag-suggest-publish-") as staging:
+        stage = Path(staging)
+        for model, directory in artifacts.items():
+            shutil.copytree(directory, stage / model, ignore=shutil.ignore_patterns("__pycache__", ".cache"))
+        if card is not None:
+            (stage / "README.md").write_bytes(card.encode("utf-8"))
+        commit = upload_folder(
+            repo_id=target.repo_id,
+            folder_path=stage,
+            repo_type="model",
+            commit_message=f"Publish the {' and '.join(artifacts)} artifact"
+            + (" and the model card" if card else ""),
+            # Relatifs à la racine du repo : seuls les dossiers publiés sont vidés, pas `bert/`.
+            delete_patterns=[f"{model}/*" for model in artifacts],
+        )
+    return commit.oid
 
 
 def _run(parser: argparse.ArgumentParser, action):

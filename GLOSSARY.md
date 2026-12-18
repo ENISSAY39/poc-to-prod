@@ -60,7 +60,7 @@ Un objet qui, pour une liste de titres, produit une suggestion par titre. Le mod
 _Avoid_: prédicteur, moteur
 
 **Réentraînement**:
-L'entraînement d'un nouveau modèle classique sur des données plus nombreuses ou plus récentes, comparé au modèle publié avant de le remplacer. Il se lance à la main, jamais depuis l'interface. Le modèle BERT n'est pas réentraîné : il n'est pas servi en production.
+L'entraînement d'un nouveau modèle classique sur des données plus nombreuses ou plus récentes, comparé au modèle publié avant de le remplacer. Il se lance à la main, jamais depuis l'interface ; si le modèle est accepté, la commande le publie, épingle sa révision et ouvre une pull request dont le merge déploie. Le modèle BERT n'est pas réentraîné : il n'est pas servi en production.
 _Avoid_: mise à jour du modèle, retraining
 
 **Dataset**:
@@ -78,6 +78,10 @@ _Avoid_: nouveau test
 **Seuil d'acceptation**:
 La condition qu'un nouveau modèle doit remplir pour être publié à la place du modèle en cours. Sans rapport avec le seuil de score d'une suggestion.
 _Avoid_: quality gate, seuil
+
+**Fiche du modèle**:
+Le `README.md` du repo des poids sur le HF Hub : les métriques du modèle sur les deux test sets, la date et la révision de ses données, l'historique des réentraînements. Elle est générée à chaque publication, d'après l'historique des métriques, dans le même commit que les poids.
+_Avoid_: model card (sauf pour parler du Hub), documentation
 
 **Modèle publié**:
 Le modèle classique de la révision épinglée dans `models.lock.json`, celui qu'un nouveau modèle doit battre (le BERT publié n'est pas concerné, voir **Réentraînement**). Il est réévalué sur les deux test sets avant chaque comparaison, ses métriques publiées ne sont pas reprises telles quelles.
