@@ -44,7 +44,7 @@ class PeakMemory:
 
 
 def peak_memory_bytes() -> int:
-    """Pic de mémoire résidente du processus courant, en octets (il ne redescend jamais)."""
+    """Pic de mémoire résidente du processus courant, en octets (rendre de la mémoire ne le baisse pas)."""
     if sys.platform == "win32":
         return _peak_windows()
     proc_status = Path("/proc/self/status")

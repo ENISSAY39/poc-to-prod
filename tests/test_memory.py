@@ -50,7 +50,11 @@ def test_the_peak_of_a_process_is_reported_in_bytes_and_never_goes_down():
 
     assert before > 10 * MEGABYTE  # un interpréteur Python avec numpy pèse bien plus que 10 Mo
     assert during >= before + 90 * MEGABYTE
-    assert after >= during  # un pic ne redescend pas quand la mémoire est rendue
+    # Un pic ne redescend pas quand la mémoire est rendue. Marge d'un Mo : sous Linux, `VmHWM` ne retient le
+    # sommet qu'au moment où des pages sont rendues, et peut se retrouver quelques centaines de ko plus bas
+    # que la lecture précédente (qui comptait la mémoire de cette lecture même).
+    assert after >= during - MEGABYTE
+    assert after >= before + 90 * MEGABYTE  # surtout : les 100 Mo rendus sont toujours comptés
 
 
 def test_a_fresh_process_loads_the_artifact_and_processes_all_the_titles(artifact):
