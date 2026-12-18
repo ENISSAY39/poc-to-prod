@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from fake_stackexchange import FakeStackExchange
 from source_files import write_lab1
@@ -105,35 +107,142 @@ def test_a_blank_key_counts_as_no_key(folders, monkeypatch):
     assert all("key" not in call for call in api.calls)
 
 
-def test_a_used_up_quota_ends_with_a_message_saying_to_run_again_and_a_failure_code(folders, capsys):
+def exit_of(folders, api, *extra):
+    """Le code de sortie de la commande (celle d'une collecte qui tourne sans surveillance)."""
+    with pytest.raises(SystemExit) as exit_:
+        run(folders, api, *extra)
+    return exit_.value.code
+
+
+def test_a_complete_collection_exits_with_code_0(folders):
+    run(folders, FakeStackExchange(), "--target", "300", "--recent-size", "0")  # rend la main : code 0
+
+
+def test_a_used_up_quota_exits_with_the_resume_code_and_says_to_run_again(folders, capsys):
     api = FakeStackExchange(daily_quota=2)
 
-    with pytest.raises(SystemExit) as exit_:
-        run(folders, api, "--target", "600", "--recent-size", "0")
+    code = exit_of(folders, api, "--target", "600", "--recent-size", "0")
 
-    assert exit_.value.code not in (0, None)
-    message = str(exit_.value.code)
-    assert "quota" in message.lower() and "relancez" in message
-    assert "2 requêtes" in capsys.readouterr().out  # le bilan est affiché avant
+    assert code == collect_cli.EXIT_RESUME == 3
+    captured = capsys.readouterr()
+    assert "quota" in captured.err.lower() and "relancez" in captured.err
+    assert "2 requêtes" in captured.out  # le bilan est affiché avant
     resumed = FakeStackExchange()
     run(folders, resumed, "--target", "600", "--recent-size", "0")  # le lendemain
     assert len(resumed.calls) == 4  # les 2 premières requêtes ne sont pas refaites
 
 
-def test_an_unreachable_api_ends_with_a_readable_error(folders):
-    api = FakeStackExchange(fail_on={1})
+def test_an_unreachable_api_exits_with_the_resume_code(folders, capsys):
+    api = FakeStackExchange(fail_on={2})
 
-    with pytest.raises(SystemExit, match="injoignable"):
-        run(folders, api, "--target", "300", "--recent-size", "0")
+    code = exit_of(folders, api, "--target", "300", "--recent-size", "0")
+
+    assert code == collect_cli.EXIT_RESUME
+    assert "injoignable" in capsys.readouterr().err
+    resumed = FakeStackExchange()
+    run(folders, resumed, "--target", "300", "--recent-size", "0")
+    assert len(resumed.calls) == 2  # la requête réussie avant la panne n'est pas refaite
 
 
-def test_a_maximum_number_of_requests_is_an_option(folders, capsys):
+def test_an_api_that_is_temporarily_unavailable_exits_with_the_resume_code(folders, capsys):
+    code = exit_of(folders, FakeStackExchange(unavailable_on={1}), "--target", "300", "--recent-size", "0")
+
+    assert code == collect_cli.EXIT_RESUME
+    assert "HTTP 503" in capsys.readouterr().err
+
+
+def test_a_refusal_of_the_api_that_waiting_will_not_fix_exits_with_the_error_code(folders, capsys):
+    api = FakeStackExchange(refuse=(400, 400, "bad_parameter", "key is not valid"))
+
+    code = exit_of(folders, api, "--target", "300", "--recent-size", "0")
+
+    assert code == collect_cli.EXIT_ERROR == 1
+    assert "bad_parameter" in capsys.readouterr().err
+    assert len(api.calls) == 1  # pas de requête de plus après un refus
+
+
+def test_an_answer_that_is_not_understood_exits_with_the_error_code(folders, capsys):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"items": [{"question_id": 1}], "has_more": False})
+
+    with pytest.raises(SystemExit) as exit_:
+        collect_cli.main(
+            ["--cache-dir", str(folders["cache"]), "--recent-size", "0", "--target", "300"],
+            transport=httpx.MockTransport(handler),
+            now=NOW,
+        )
+
+    assert exit_.value.code == collect_cli.EXIT_ERROR
+    assert "inattendue" in capsys.readouterr().err
+
+
+def test_a_missing_input_file_exits_with_the_error_code(folders, capsys):
+    folders["lab1"].unlink()
+    (folders["reference"] / "manifest.json").unlink()  # il faut recalculer le vocabulaire sur ce CSV
+
+    code = exit_of(folders, FakeStackExchange(), "--target", "0", "--recent-size", "20")
+
+    assert code == collect_cli.EXIT_ERROR
+    assert "posts.csv" in capsys.readouterr().err
+
+
+def test_a_damaged_cache_exits_with_the_error_code(folders, capsys):
+    folders["cache"].mkdir()
+    (folders["cache"] / "pages.jsonl").write_bytes(b"{not json\n{}\n")
+
+    code = exit_of(folders, FakeStackExchange(), "--target", "300", "--recent-size", "0")
+
+    assert code == collect_cli.EXIT_ERROR
+    assert "pages.jsonl" in capsys.readouterr().err
+
+
+def test_an_interruption_with_ctrl_c_exits_with_the_resume_code_and_keeps_what_was_done(folders, capsys):
+    api = FakeStackExchange(interrupt_on={3})
+
+    code = exit_of(folders, api, "--target", "600", "--recent-size", "0")
+
+    assert code == collect_cli.EXIT_RESUME
+    assert "relancez" in capsys.readouterr().err
+    resumed = FakeStackExchange()
+    run(folders, resumed, "--target", "600", "--recent-size", "0")
+    assert len(resumed.calls) == 4  # 2 requêtes sauvées sur 6
+
+
+def test_a_maximum_number_of_requests_is_an_option_and_the_rest_is_left_to_resume(folders, capsys):
     api = FakeStackExchange()
 
-    run(folders, api, "--target", "600", "--recent-size", "0", "--max-requests", "2")
+    code = exit_of(folders, api, "--target", "600", "--recent-size", "0", "--max-requests", "2")
 
     assert len(api.calls) == 2
+    assert code == collect_cli.EXIT_RESUME  # tout n'est pas fait : le code ne dit « complet » qu'à la fin
     assert "2 requêtes" in capsys.readouterr().out
+
+
+def test_the_command_never_asks_a_question(folders, monkeypatch):
+    def refuse_to_ask(*args, **kwargs):
+        raise AssertionError("la collecte ne doit rien demander")
+
+    monkeypatch.setattr("builtins.input", refuse_to_ask)
+    monkeypatch.setattr("sys.stdin", None)
+
+    run(folders, FakeStackExchange(), "--target", "300", "--recent-size", "20")
+
+
+def test_the_resume_state_is_one_folder_that_can_be_moved_or_cached(folders, tmp_path):
+    exit_of(folders, FakeStackExchange(daily_quota=3), "--target", "600", "--recent-size", "0")
+    assert sorted(path.name for path in folders["cache"].iterdir()) == ["pages.jsonl", "state.json"]
+    restored = tmp_path / "restored-by-a-workflow-cache"
+    shutil.copytree(folders["cache"], restored)  # le dossier seul : rien d'autre à restaurer
+
+    api = FakeStackExchange()
+    collect_cli.main(
+        ["--cache-dir", str(restored), "--recent-size", "0", "--target", "600"],
+        transport=api.transport,
+        now=NOW + timedelta(days=1),
+        sleep=lambda seconds: None,
+    )
+
+    assert len(api.calls) == 3  # 3 requêtes sur 6 avaient été faites
 
 
 def test_a_recent_test_already_frozen_is_left_alone_and_the_reference_is_not_needed(folders, capsys):

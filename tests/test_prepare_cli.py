@@ -42,11 +42,12 @@ def sources(tmp_path):
     }
 
 
-def run(sources, *extra):
+def run(sources, *extra, teacher=True):
+    """Lance la commande ; `teacher=False` ne passe pas `--teacher-csv` (le chemin par défaut s'applique)."""
     prepare_cli.main(
         [
             "--lab1-csv", str(sources["lab1"]),
-            "--teacher-csv", str(sources["teacher"]),
+            *(["--teacher-csv", str(sources["teacher"])] if teacher else []),
             "--reference", str(sources["reference"]),
             "--output", str(sources["output"]),
             "--api-cache", str(sources["cache"]),
@@ -98,6 +99,38 @@ def test_a_missing_teacher_file_is_reported(sources):
 
     with pytest.raises(SystemExit, match="teacher.csv"):
         run(sources)
+
+
+def test_without_the_teacher_file_at_the_default_path_the_preparation_goes_on_and_says_so(
+    sources, monkeypatch, capsys
+):
+    monkeypatch.setattr(prepare_cli, "TEACHER_CSV", sources["teacher"].with_name("not-there.csv"))
+
+    dataset = run(sources, teacher=False)
+
+    assert set(pd.concat([dataset.train, dataset.val])["source"]) == {"lab1"}  # le lab 1 seul
+    assert sorted(dataset.test["post_id"]) == HISTORICAL
+    out = capsys.readouterr().out
+    assert "fichier de l'enseignant" in out and "facultatif" in out and "not-there.csv" in out
+
+
+def test_the_teacher_file_at_the_default_path_is_used_when_it_is_there(sources, monkeypatch, capsys):
+    monkeypatch.setattr(prepare_cli, "TEACHER_CSV", sources["teacher"])
+
+    dataset = run(sources, teacher=False)
+
+    assert "teacher" in set(pd.concat([dataset.train, dataset.val])["source"])
+    assert "facultatif" not in capsys.readouterr().out
+
+
+def test_without_the_teacher_file_the_api_posts_still_make_the_dataset(sources, monkeypatch):
+    monkeypatch.setattr(prepare_cli, "TEACHER_CSV", sources["teacher"].with_name("not-there.csv"))
+    write_api_sources(sources, [api_post(9100, "An api title for training", ["java"]), *RECENT], RECENT)
+
+    dataset = run(sources, teacher=False)
+
+    assert set(pd.concat([dataset.train, dataset.val])["source"]) == {"lab1", "api"}
+    assert sorted(dataset.recent["post_id"]) == [9001, 9002]
 
 
 def test_a_historical_test_post_missing_from_the_sources_stops_the_preparation(sources):

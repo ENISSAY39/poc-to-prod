@@ -21,12 +21,21 @@ class FakeStackExchange:
         fail_on=None,
         echo_key_in_errors=False,
         tags=TAGS,
+        interrupt_on=None,
+        unavailable_on=None,
+        refuse=None,
     ):
         """`backoffs` : {numéro de requête (1, 2, ...) : secondes} ; `fail_on` : numéros de requête
-        qui échouent comme une panne réseau ; `daily_quota` : au-delà, l'API refuse (erreur 502)."""
+        qui échouent comme une panne réseau ; `daily_quota` : au-delà, l'API refuse (erreur 502) ;
+        `interrupt_on` : numéros de requête où l'utilisateur interrompt (Ctrl-C) ; `unavailable_on` :
+        numéros de requête où l'API répond 503 sans JSON ; `refuse` : `(HTTP, error_id, nom, message)`,
+        un refus de toutes les requêtes (une clé invalide, par exemple)."""
         self.daily_quota = daily_quota
         self.backoffs = backoffs or {}
         self.fail_on = set(fail_on or ())
+        self.interrupt_on = set(interrupt_on or ())
+        self.unavailable_on = set(unavailable_on or ())
+        self.refuse = refuse
         self.echo_key_in_errors = echo_key_in_errors
         self.tags = tags
         self.calls: list[dict[str, str]] = []  # paramètres de chaque requête reçue, clé comprise
@@ -41,8 +50,16 @@ class FakeStackExchange:
         number = len(self.calls)
         if number in self.fail_on:
             raise httpx.ConnectError("connexion coupée", request=request)
+        if number in self.interrupt_on:
+            raise KeyboardInterrupt
         assert request.url.path == "/2.3/questions" and request.method == "GET"
         assert params["site"] == "stackoverflow"
+        if number in self.unavailable_on:
+            return httpx.Response(503, text="<html>Service Unavailable</html>")
+        if self.refuse:
+            status, error_id, name, message = self.refuse
+            error = {"error_id": error_id, "error_message": message, "error_name": name}
+            return httpx.Response(status, json=error)
 
         quota_max = 10_000 if "key" in params else 300
         if number > self.daily_quota:

@@ -44,7 +44,20 @@ GOLDEN_RATIO_FRACTION = 0.6180339887498949
 
 
 class CollectError(Exception):
-    """La collecte s'est arrêtée (API injoignable, réponse refusée ou inattendue). Ce qui est fait reste."""
+    """La collecte s'est arrêtée (API injoignable, réponse refusée ou inattendue). Ce qui est fait reste.
+
+    `resumable` : relancer la même commande plus tard peut suffire (panne réseau, API indisponible,
+    quota ou débit dépassé) ; sinon l'erreur demande une intervention (clé refusée, réponse inattendue,
+    cache abîmé).
+    """
+
+    def __init__(self, message: str, *, resumable: bool = False):
+        super().__init__(message)
+        self.resumable = resumable
+
+
+# Erreurs de l'API qui passent d'elles-mêmes : 500 (interne), 502 (débit ou quota dépassé), 503 (arrêt).
+TRANSIENT_ERROR_IDS = {500, 502, 503}
 
 
 @dataclass(frozen=True)
@@ -223,14 +236,16 @@ def _answer(response: httpx.Response, key: str | None) -> dict:
         if not isinstance(payload, dict):
             raise ValueError("objet JSON attendu")
     except ValueError:
-        raise CollectError(f"réponse illisible de l'API (HTTP {response.status_code})") from None
+        raise CollectError(
+            f"réponse illisible de l'API (HTTP {response.status_code})", resumable=response.status_code >= 500
+        ) from None
     if "error_id" in payload or response.status_code != 200:
         error_id = payload.get("error_id", response.status_code)
         detail = f"{error_id} {payload.get('error_name', '')} : {payload.get('error_message', '')}"
         message = f"l'API a refusé la requête ({detail.strip()})"
         if error_id == 502:
             message += " ; le quota du jour est peut-être épuisé : relancez plus tard, la collecte reprendra"
-        raise CollectError(_redact(message, key))
+        raise CollectError(_redact(message, key), resumable=error_id in TRANSIENT_ERROR_IDS)
     return payload
 
 
@@ -249,7 +264,7 @@ def _get(client: httpx.Client, request: Request, key: str | None) -> dict:
     try:
         response = client.get(API_URL, params=params)
     except httpx.HTTPError as error:
-        raise CollectError(f"l'API est injoignable ({type(error).__name__})") from None
+        raise CollectError(f"l'API est injoignable ({type(error).__name__})", resumable=True) from None
     return _answer(response, key)
 
 

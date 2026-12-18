@@ -9,10 +9,19 @@ quota réduit de l'API (300 requêtes par jour). Chaque requête rend 100 posts 
 date, le titre et les tags sont gardés, dans `data/stackexchange/`.
 
 Une collecte interrompue (quota épuisé, panne réseau, Ctrl-C) reprend en relançant la même commande, sans
-refaire les requêtes déjà faites. Le test récent (`--recent-size` posts des 12 derniers mois qui ont un tag
-du vocabulaire) est tiré une seule fois, dans `data/recent_test.jsonl` : s'il existe, la commande n'y
-touche pas.
-Le vocabulaire est celui de l'artefact de référence (`--reference`), comme pour `tag-suggest-prepare`.
+refaire les requêtes déjà faites. Tout l'état de reprise tient dans un seul dossier (`--cache-dir`, défaut
+`data/stackexchange/` : `pages.jsonl` et `state.json`), qu'un workflow peut mettre en cache. Le test récent
+(`--recent-size` posts des 12 derniers mois qui ont un tag du vocabulaire) est tiré une seule fois, dans
+`data/recent_test.jsonl` : s'il existe, la commande n'y touche pas. Le vocabulaire est celui de l'artefact
+de référence (`--reference`), comme pour `tag-suggest-prepare`.
+
+La commande ne pose jamais de question : elle peut tourner sans surveillance. Codes de sortie :
+
+    0  collecte complète : toutes les requêtes du plan sont faites (et le test récent est figé)
+    1  erreur qui demande une intervention : clé refusée, réponse inattendue, cache abîmé, fichier absent
+    2  mauvais arguments (argparse)
+    3  incomplète, à reprendre en relançant la même commande : quota épuisé, panne réseau ou API
+       indisponible, Ctrl-C, ou arrêt demandé par --max-requests
 """
 
 from __future__ import annotations
@@ -24,6 +33,7 @@ import time
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import NoReturn
 
 import httpx
 
@@ -33,6 +43,15 @@ from tag_suggest.models.artifact import ArtifactError
 from tag_suggest.paths import ARTIFACTS_DIR, RECENT_TEST_FILE, STACKEXCHANGE_DIR
 
 KEY_VARIABLE = "STACKEXCHANGE_KEY"
+RESUME_NOTE = "les requêtes déjà faites ne sont pas refaites."
+EXIT_COMPLETE = 0
+EXIT_ERROR = 1
+EXIT_RESUME = 3  # le 2 est celui d'argparse (arguments invalides)
+
+
+def _stop(code: int, message: str) -> NoReturn:
+    print(message, file=sys.stderr)
+    raise SystemExit(code)
 
 
 def main(
@@ -99,8 +118,14 @@ def main(
             now=now,
             sleep=sleep,
         )
-    except (stackexchange.CollectError, prepare.PrepareError, ArtifactError, OSError) as error:
-        raise SystemExit(f"Erreur : {error}") from None
+    except stackexchange.CollectError as error:
+        if error.resumable:
+            _stop(EXIT_RESUME, f"Erreur : {error}. Relancez la même commande pour reprendre : {RESUME_NOTE}")
+        _stop(EXIT_ERROR, f"Erreur : {error}")
+    except (prepare.PrepareError, ArtifactError, OSError) as error:
+        _stop(EXIT_ERROR, f"Erreur : {error}")
+    except KeyboardInterrupt:
+        _stop(EXIT_RESUME, f"Interrompu : relancez la même commande pour reprendre : {RESUME_NOTE}")
 
     print(
         f"{report.requests} requêtes faites, {report.requests_left} restantes, "
@@ -117,12 +142,14 @@ def main(
         print("Test récent : pas encore tiré (il l'est quand toutes ses requêtes sont faites)")
     if report.stopped == "quota":
         sys.stdout.flush()
-        raise SystemExit(
-            f"Quota de l'API épuisé : relancez la même commande après sa réinitialisation (le lendemain) ; "
-            f"la collecte reprend sans refaire les {report.requests} requêtes faites."
+        _stop(
+            EXIT_RESUME,
+            "Quota de l'API épuisé : relancez la même commande après sa réinitialisation (le lendemain) ; "
+            f"{RESUME_NOTE}",
         )
     if report.stopped == "max_requests":
-        print(f"Arrêt après {report.requests} requêtes (--max-requests) : relancez pour continuer.")
+        sys.stdout.flush()
+        _stop(EXIT_RESUME, f"Arrêt après {report.requests} requêtes (--max-requests) : relancez")
 
 
 if __name__ == "__main__":

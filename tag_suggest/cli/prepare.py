@@ -1,4 +1,4 @@
-"""Prépare le dataset de réentraînement : CSV du lab 1, fichier de l'enseignant et posts de l'API.
+"""Prépare le dataset de réentraînement : CSV du lab 1, posts de l'API, fichier de l'enseignant si présent.
 
     tag-suggest-prepare [--teacher-csv F] [--api-cache D] [--recent-test F] [--reference DOSSIER_ARTEFACT]
                         [--output D] [--seed N]
@@ -7,9 +7,12 @@ Le dossier de référence est l'artefact publié (`tag-suggest-download` le met 
 son `test_post_ids.json` donne le test historique, son manifeste le vocabulaire de tags (ADR-0016).
 Sans manifeste, le vocabulaire est recalculé sur le CSV du lab 1, comme à l'entraînement.
 
-Les posts de l'API Stack Exchange viennent du cache de `tag-suggest-collect` ; le test récent est le
-fichier figé par cette commande (jamais retiré au sort ici) : ses posts sont absents de
-l'entraînement et de la validation, et leurs copies par titre normalisé en sont retirées.
+Les posts de l'API Stack Exchange, la source principale, viennent du cache de `tag-suggest-collect`.
+Le fichier de l'enseignant est un ajout manuel facultatif : absent au chemin par défaut, la préparation
+continue sans lui et le dit ; donné avec `--teacher-csv` et absent, c'est une erreur.
+
+Le test récent est le fichier figé par `tag-suggest-collect` (jamais retiré au sort ici) : ses posts sont
+absents de l'entraînement et de la validation, et leurs copies par titre normalisé en sont retirées.
 """
 
 from __future__ import annotations
@@ -59,7 +62,11 @@ def reference_vocabulary(reference: Path, lab1_posts: pd.DataFrame) -> tuple[lis
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--lab1-csv", type=Path, default=data.DEFAULT_CSV)
-    parser.add_argument("--teacher-csv", type=Path, default=TEACHER_CSV)
+    parser.add_argument(
+        "--teacher-csv",
+        type=Path,
+        help=f"fichier de l'enseignant, facultatif (défaut : {TEACHER_CSV}, ignoré s'il est absent)",
+    )
     parser.add_argument(
         "--reference",
         type=Path,
@@ -91,10 +98,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     try:
         test_ids = _read_test_ids(args.reference)
         lab1 = prepare.read_lab1_csv(_require_file(args.lab1_csv, "voir --lab1-csv"))
-        teacher_file = _require_file(
-            args.teacher_csv, "le fichier de l'enseignant n'est pas dans Git : voir --teacher-csv"
-        )
-        teacher = prepare.read_teacher_csv(teacher_file)
+        teacher_path = args.teacher_csv or TEACHER_CSV
+        if args.teacher_csv is None and not teacher_path.is_file():
+            # Ajout manuel facultatif : sans lui, le lab 1 et l'API suffisent.
+            teacher = pd.DataFrame(columns=prepare.COLUMNS)
+            print(f"Pas de fichier de l'enseignant ({teacher_path}) : ajout facultatif, ignoré")
+        else:
+            teacher_file = _require_file(
+                teacher_path, "le fichier de l'enseignant n'est pas dans Git : voir --teacher-csv"
+            )
+            teacher = prepare.read_teacher_csv(teacher_file)
         vocabulary, vocabulary_origin = reference_vocabulary(args.reference, lab1)
         api = prepare.read_api_posts(args.api_cache)
         recent = (
