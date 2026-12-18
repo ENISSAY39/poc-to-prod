@@ -50,7 +50,8 @@ The full specification is in [`lab1/task`](lab1/task), the model choices in [`do
 tag_suggest/              the single Python package (ADR-0006)
   data.py                 CSV loading, grouping by post, top-K tag vocabulary, split
   metrics.py              precision@k, recall@k, micro and macro F1
-  paths.py                default paths (CSV, artifacts), relative to the repository root
+  prepare.py              retraining dataset: sources -> common format -> train / validation / historical test (ADR-0016)
+  paths.py                default paths (CSV, artifacts, dataset), relative to the repository root
   hub.py                  publish / download the artifacts on the HF Hub (ADR-0003)
   models/
     classic.py            classic model
@@ -59,6 +60,7 @@ tag_suggest/              the single Python package (ADR-0006)
     checkpoints.py        BERT training checkpoints (last / best) and resume (ADR-0008)
   cli/
     train.py              tag-suggest-train: training, test evaluation, saving
+    prepare.py            tag-suggest-prepare: builds the retraining dataset in data/dataset/
     predict.py            tag-suggest-predict: tag suggestion for one title
   api/
     app.py                FastAPI app (create_app, routes under /api), tag-suggest-api command
@@ -124,6 +126,18 @@ uv run tag-suggest-predict --model bert "How to declare a variable in python"
 - the model: `model.joblib` (the scikit-learn pipeline only) for the classic model, or `save_pretrained` files (safetensors, tokenizer) for BERT;
 - `metrics.json`: the test metrics and the selected hyperparameters;
 - `test_post_ids.json`: the test-set posts, to check that both models are evaluated on the same posts.
+
+#### Training on a prepared dataset
+
+`tag-suggest-prepare` builds the dataset for retraining (ADR-0016) from the lab CSV and the teacher's file (`data-prof/stackoverflow_questions.csv`, wide format, `;`, BOM, no identifier; not in Git). Both are converted to one common format (identifier, date, title, tags, source); a post without identifier gets a stable negative one derived from its normalized title, so it can never collide with a Stack Overflow `post_id`. Duplicates (same identifier or same normalized title) are removed, tags are restricted to the 50 current tags (taken from the manifest of the published artifact), and the historical test (the 386 ids of its `test_post_ids.json`) is set aside: no other post can be a copy of it. The rest is split into train and validation with a fixed seed.
+
+```bash
+uv run tag-suggest-download --model classic   # the reference artifact: historical test ids and vocabulary
+uv run tag-suggest-prepare                    # -> data/dataset/ (train.jsonl, validation.jsonl, test_historical.jsonl, dataset.json)
+uv run tag-suggest-train --model classic --dataset data/dataset --output /some/folder
+```
+
+`dataset.json` holds a content `revision` (`sha256:...`): the same inputs always give the same files and the same revision. `tag-suggest-train --dataset` evaluates on the historical test and notes the revision in the optional `data_revision` field of the artifact manifest (artifacts published before it have no such field and still load). `--reference`, `--teacher-csv`, `--output` and `--seed` change the defaults of `tag-suggest-prepare`; `--output` of `tag-suggest-train` avoids overwriting `lab1/artifacts/<model>/`.
 
 #### Resuming a BERT training
 

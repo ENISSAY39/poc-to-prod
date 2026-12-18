@@ -1,6 +1,10 @@
 """Entraîne un suggesteur, l'évalue sur le test et sauvegarde l'artefact dans lab1/artifacts/<model>/.
 
-    tag-suggest-train --model {classic,bert} [--resume]
+    tag-suggest-train --model {classic,bert} [--data CSV | --dataset DOSSIER] [--output D] [--resume]
+
+Par défaut, le CSV du lab 1 est découpé au hasard (80/10/10). Avec `--dataset`, l'entraînement
+et la validation viennent d'un dataset préparé par `tag-suggest-prepare` (ADR-0016) et le test
+est le test historique figé ; la révision des données est notée dans l'artefact.
 
 Le modèle BERT écrit des checkpoints à chaque epoch dans checkpoints/bert/ ; `--resume` reprend
 un entraînement interrompu depuis le dernier (ADR-0008).
@@ -10,9 +14,10 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
-from tag_suggest import data, metrics
+from tag_suggest import data, metrics, prepare
 from tag_suggest.models import MODEL_NAMES, suggester_class
 from tag_suggest.models.checkpoints import CheckpointError
 from tag_suggest.paths import ARTIFACTS_DIR, CHECKPOINTS_DIR
@@ -20,12 +25,29 @@ from tag_suggest.paths import ARTIFACTS_DIR, CHECKPOINTS_DIR
 K = 3
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--model", choices=MODEL_NAMES, required=True)
-    parser.add_argument("--data", type=Path, default=data.DEFAULT_CSV)
-    parser.add_argument("--vocabulary-size", type=int, default=data.DEFAULT_VOCABULARY_SIZE)
-    parser.add_argument("--seed", type=int, default=data.DEFAULT_SEED)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--data", type=Path, help=f"CSV du lab 1 (défaut : {data.DEFAULT_CSV})")
+    source.add_argument(
+        "--dataset",
+        type=Path,
+        help="dossier préparé par tag-suggest-prepare : entraînement, validation et test historique",
+    )
+    # Sans valeur par défaut ici : ces deux options ne valent que pour le CSV, et argparse
+    # ne dit pas si l'utilisateur les a données.
+    parser.add_argument(
+        "--vocabulary-size",
+        type=int,
+        help=f"CSV : taille du vocabulaire (défaut : {data.DEFAULT_VOCABULARY_SIZE})",
+    )
+    parser.add_argument("--seed", type=int, help=f"CSV : graine du découpage (défaut : {data.DEFAULT_SEED})")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="dossier de l'artefact (défaut : lab1/artifacts/<model>)",
+    )
     parser.add_argument(
         "--resume",
         action="store_true",
@@ -37,15 +59,33 @@ def main() -> None:
         default=CHECKPOINTS_DIR / "bert",
         help="bert : dossier des checkpoints (défaut : %(default)s)",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.resume and args.model != "bert":
         parser.error("--resume ne concerne que --model bert : le modèle classique n'a pas de checkpoint")
+    if args.dataset is not None and (args.vocabulary_size is not None or args.seed is not None):
+        parser.error(
+            "--vocabulary-size et --seed ne valent que pour le CSV : un dataset préparé a son "
+            "vocabulaire et sa graine de découpage"
+        )
 
-    dataset = data.load_dataset(args.data, args.vocabulary_size, args.seed)
+    if args.dataset is not None:
+        try:
+            dataset = prepare.read_dataset(args.dataset)
+        except prepare.PrepareError as error:
+            raise SystemExit(f"Erreur : {error}") from None
+        seed, split_name, data_revision = dataset.seed, "train/val/test historique", dataset.revision
+    else:
+        seed = args.seed if args.seed is not None else data.DEFAULT_SEED
+        dataset = data.load_dataset(
+            args.data or data.DEFAULT_CSV, args.vocabulary_size or data.DEFAULT_VOCABULARY_SIZE, seed
+        )
+        split_name, data_revision = "train/val/test", None
     print(
-        f"{len(dataset.vocabulary)} tags, couverture {dataset.coverage:.1%}, "
-        f"train/val/test = {len(dataset.train)}/{len(dataset.val)}/{len(dataset.test)} posts"
+        f"{len(dataset.vocabulary)} tags, couverture {dataset.coverage:.1%}, {split_name} = "
+        f"{len(dataset.train)}/{len(dataset.val)}/{len(dataset.test)} posts"
     )
+    if data_revision:
+        print(f"  données : {data_revision}")
 
     model = suggester_class(args.model)(dataset.vocabulary)
     # Seul BERT écrit des checkpoints.
@@ -67,14 +107,16 @@ def main() -> None:
         **model.summary(),
         "coverage": dataset.coverage,
         "vocabulary_size": len(dataset.vocabulary),
-        "seed": args.seed,
+        "seed": seed,
+        **({"data_revision": data_revision} if data_revision else {}),
         "n_train": len(dataset.train),
         "n_val": len(dataset.val),
         "n_test": len(dataset.test),
     }
 
-    output = ARTIFACTS_DIR / args.model
-    model.save(output)  # modèle + manifeste (vocabulaire, versions, date, commit)
+    output = args.output or ARTIFACTS_DIR / args.model
+    # Modèle + manifeste (vocabulaire, versions, date, commit, révision des données).
+    model.save(output, data_revision=data_revision)
     (output / "metrics.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     # Permet de vérifier que deux modèles ont été évalués sur le même test set.
     test_ids = sorted(int(i) for i in dataset.test["post_id"])

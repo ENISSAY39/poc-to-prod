@@ -63,6 +63,10 @@ _Avoid_: prédicteur, moteur
 L'entraînement de nouveaux modèles sur des données plus nombreuses ou plus récentes, comparés aux modèles publiés avant de les remplacer. Il se lance à la main, jamais depuis l'interface.
 _Avoid_: mise à jour du modèle, retraining
 
+**Dataset**:
+Les posts préparés pour le réentraînement : entraînement, validation et test historique, dans le vocabulaire de tags actuel, sans doublon. Sa révision est une empreinte de son contenu, notée dans le manifeste des artefacts entraînés dessus.
+_Avoid_: corpus, jeu de données
+
 **Test historique**:
 Le test set figé du premier entraînement. Il permet de comparer un nouveau modèle à tous les précédents.
 _Avoid_: ancien test
