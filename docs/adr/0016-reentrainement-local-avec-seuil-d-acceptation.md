@@ -1,0 +1,28 @@
+---
+status: accepted
+---
+
+# Réentraînement : une commande locale, des test sets figés, un seuil d'acceptation
+
+La mise en production est automatique (CI puis déploiement, ADR-0013 et ADR-0014), mais rien ne l'est avant : le test set est retiré au sort à chaque entraînement, `metrics.json` est écrasé, et `tag-suggest-publish` publie un modèle moins bon sans rien dire. Avec plus de données (fichier de l'enseignant, API Stack Exchange), deux entraînements ne seraient plus comparables.
+
+Le réentraînement devient **une seule commande, lancée à la main sur le PC** (BERT demande un GPU). Elle entraîne les deux modèles, évalue le modèle publié et le nouveau sur les mêmes test sets, et, pour chaque modèle accepté, publie les poids, épingle les révisions et ouvre une PR. La suite ne change pas. L'interface ne permet pas de réentraîner.
+
+- **Test sets figés**, jamais utilisés à l'entraînement ni à la validation : le **test historique** (les 386 posts du test set actuel) et le **test récent** (des posts récents de l'API, tirés une seule fois).
+- **Seuil d'acceptation**, par modèle : le F1 micro progresse sur le test récent et ne perd pas plus de 0,01 sur le test historique. Le modèle classique doit aussi tenir en mémoire sur l'offre gratuite. `--force` passe outre, et l'historique le note.
+- **Données versionnées** dans un dataset **privé** du HF Hub, dont la révision est épinglée dans `models.lock.json` à côté de celle des poids. Il contient le fichier de l'enseignant, qu'on ne republie pas sans son accord.
+- **Historique des métriques** versionné dans le repo : une ligne par modèle et par réentraînement, acceptée ou refusée. La fiche du modèle sur le Hub en est tirée.
+- **Vocabulaire de tags inchangé** (les 50 tags actuels) pour ce premier réentraînement.
+
+## Considered Options
+
+- **Réentraînement dans GitHub Actions** : reproductible, mais les runners gratuits n'ont pas de GPU, et la CI aurait des droits d'écriture sur le Hub (écarté par l'ADR-0013).
+- **Réentraînement depuis l'interface** : écarté, le service public ne doit ni entraîner ni publier.
+- **Retirer le test set au sort à chaque fois** : rien à conserver, mais aucune comparaison possible entre deux modèles.
+- **Un seul test set, historique ou récent** : le premier ignore les questions d'aujourd'hui, le second rompt avec les métriques déjà publiées.
+- **Recalculer le top-50** : suivrait l'évolution des tags (le fichier de l'enseignant n'a aucun exemple de 6 des 50 tags), mais changerait le contrat et la comparaison en même temps que les données. Reporté.
+- **Données dans Git** : simple, mais le repo grossit à chaque collecte.
+
+## Consequences
+
+`lab1/artifacts/` sort du suivi Git : sinon, les nouveaux poids entreraient dans Git LFS, contre l'ADR-0003. Réentraîner demande un token du Hub (lecture des données, écriture des poids) ; la CI et le build de l'image n'en demandent toujours pas, car ils ne lisent que les poids. Un tiers qui clone le repo ne peut pas réentraîner sur les mêmes données. La publication reste manuelle et locale. Le retour arrière reste un revert de la PR.

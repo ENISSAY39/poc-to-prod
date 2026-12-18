@@ -59,6 +59,26 @@ _Avoid_: artefact, sauvegarde
 Un objet qui, pour une liste de titres, produit une suggestion par titre. Le modèle classique et le modèle BERT en sont deux réalisations.
 _Avoid_: prédicteur, moteur
 
+**Réentraînement**:
+L'entraînement de nouveaux modèles sur des données plus nombreuses ou plus récentes, comparés aux modèles publiés avant de les remplacer. Il se lance à la main, jamais depuis l'interface.
+_Avoid_: mise à jour du modèle, retraining
+
+**Test historique**:
+Le test set figé du premier entraînement. Il permet de comparer un nouveau modèle à tous les précédents.
+_Avoid_: ancien test
+
+**Test récent**:
+Un test set figé de posts récents. Il mesure un modèle sur les questions d'aujourd'hui.
+_Avoid_: nouveau test
+
+**Seuil d'acceptation**:
+La condition qu'un nouveau modèle doit remplir pour être publié à la place du modèle en cours. Sans rapport avec le seuil de score d'une suggestion.
+_Avoid_: quality gate, seuil
+
+**Historique des métriques**:
+La liste, versionnée dans le repo, des métriques de chaque modèle réentraîné, accepté ou refusé.
+_Avoid_: log, journal
+
 **Manifeste**:
 Le fichier qui décrit le contenu d'un artefact : type de modèle, vocabulaire de tags et provenance de l'entraînement.
 _Avoid_: métadonnées, config
