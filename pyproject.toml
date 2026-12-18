@@ -29,6 +29,7 @@ dependencies = [
 tag-suggest-train = "tag_suggest.cli.train:main"
 tag-suggest-prepare = "tag_suggest.cli.prepare:main"
 tag-suggest-collect = "tag_suggest.cli.collect:main"
+tag-suggest-retrain = "tag_suggest.cli.retrain:main"
 tag-suggest-predict = "tag_suggest.cli.predict:main"
 tag-suggest-api = "tag_suggest.api.app:main"
 tag-suggest-publish = "tag_suggest.hub:publish_main"
