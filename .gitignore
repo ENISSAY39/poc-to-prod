@@ -6,3 +6,11 @@ __pycache__/
 !tag_suggest/ui/sample_titles.csv
 checkpoints/
 .claude/
+
+# Réentraînement (ADR-0016) : ni poids, ni données dans Git.
+# Artefacts : téléchargés du Hub (tag-suggest-download) ou produits par tag-suggest-train.
+lab1/artifacts/
+# Fichier de l'enseignant : ne se republie pas sans son accord.
+/data-prof/
+# Datasets préparés, versionnés sur le Hub.
+/data/

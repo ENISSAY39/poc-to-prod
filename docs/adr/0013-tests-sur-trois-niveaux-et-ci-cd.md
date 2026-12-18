@@ -6,7 +6,7 @@ Aucun test n'existe encore dans le repo. Un bon test passe par une interface pub
 - **Chargeur et entraînement** : le chargeur sur de minuscules artefacts créés dans un dossier temporaire (manifeste absent ou invalide, type inconnu, version de format inconnue, version de scikit-learn différente, vocabulaire incohérent avec les labels de BERT) ; la reprise de l'entraînement BERT avec une configuration minuscule initialisée au hasard, sur CPU, qui doit donner les mêmes poids qu'un entraînement d'une traite (ADR-0008).
 - **Intégration et fumée du conteneur** : un test d'intégration marqué, qui télécharge le vrai artefact classique à la révision épinglée et vérifie que « How to declare a variable in python » donne `python` en premier ; un test de fumée, qui construit l'image, la lance et attend que la santé réponde 200 et que `/` serve Streamlit. C'est le seul test qui charge réellement BERT.
 
-Les tests de `data.py` et `metrics.py` sont écrits par l'utilisateur, hors de ce périmètre.
+Les tests de `data.py` et `metrics.py` (`tests/test_data.py`, `tests/test_metrics.py`), écrits à la demande de l'utilisateur, sont versionnés comme les autres : ils tournent dans la CI avec les tests rapides.
 
 La CI tourne à chaque push et à chaque PR : installation uv avec cache, lint, tests rapides, test d'intégration, build de l'image avec cache des couches, puis test de fumée. Le checkout se fait sans Git LFS (ADR-0003). Le CD se déclenche sur un push vers `main` une fois la CI verte, ou à la main. Il synchronise `main` vers le Space avec l'action officielle de Hugging Face, avec un token limité en écriture au seul Space, puis vérifie la route de santé publique : le déploiement échoue si elle ne répond pas.
 

@@ -11,10 +11,15 @@
 **/__pycache__/
 **/*.pyc
 
-# Lab 1 : CSV, artefacts (Git LFS), notebooks. Pour la variante de build locale, les
-# artefacts passent par un contexte nommé, pas par le contexte principal.
+# Lab 1 : CSV, artefacts (ignorés par Git, ADR-0016), notebooks. Pour la variante de build
+# locale, les artefacts passent par un contexte nommé, pas par le contexte principal.
 lab1/
 **/*.ipynb
+
+# Réentraînement (ADR-0016) : le fichier de l'enseignant et les datasets préparés n'entrent
+# jamais dans l'image. Les motifs sont relatifs à la racine du contexte.
+data-prof/
+data/
 
 # Poids et checkpoints d'entraînement
 checkpoints/

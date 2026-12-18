@@ -149,7 +149,9 @@ uv run tag-suggest-download                  # classic/ and bert/ at the pinned 
 uv run tag-suggest-predict --model classic "How to declare a variable in python"
 ```
 
-`tag-suggest-train` overwrites `lab1/artifacts/<model>/` when you retrain. The old weights remain in the Git LFS history of the repository (not needed any more).
+`lab1/artifacts/` is not tracked by Git (it is in `.gitignore`, ADR-0016): the folder only exists after `tag-suggest-download` or `tag-suggest-train`, and retraining cannot push weights to Git. `tag-suggest-train` overwrites `lab1/artifacts/<model>/` when you retrain. The old weights remain in the Git LFS history of the repository (not needed any more); the LFS rules of `.gitattributes` are kept for that history and as a safeguard.
+
+The retraining folders `data-prof/` (the teacher's file) and `data/` (prepared datasets), both at the repository root, are ignored by Git (`.gitignore`) and by Docker (`.dockerignore`) in the same way.
 
 ### Model weights on the Hub
 
@@ -233,7 +235,7 @@ Developer mode:
 - **"Fichier" tab**: upload a CSV with a `title` column, see the results table and download them as a CSV that keeps the columns of the original file (matched by row number) plus `suggested_tags`, `suggested_scores` and `error`. A sample file with the test-set titles can be downloaded.
 - API errors are shown as messages: 422 with the readable validation detail, 413 (file too large), API unreachable.
 
-`tag_suggest/ui/sample_titles.csv` is a static, versioned file (the lab CSV is not in the Docker image). To regenerate it from `lab1/artifacts/classic/test_post_ids.json` and the lab CSV: `uv run python -m tag_suggest.ui.sample`.
+`tag_suggest/ui/sample_titles.csv` is a static, versioned file (the lab CSV is not in the Docker image). To regenerate it from `lab1/artifacts/classic/test_post_ids.json` (present after `tag-suggest-download` or `tag-suggest-train`) and the lab CSV: `uv run python -m tag_suggest.ui.sample`.
 
 Tests: `tests/test_ui_client.py` (HTTP client with `httpx.MockTransport`, CSV merge) and `tests/test_ui_app.py` (the page runs with Streamlit's `AppTest` on a simulated API, no network).
 
@@ -250,7 +252,7 @@ docker run --rm -p 7860:7860 tag-suggest     # http://localhost:7860 (UI), http:
 
 The weights are downloaded in their own layer, which only depends on `models.lock.json`: changing the code does not download BERT again (438 MB). The build fails with "aucune révision épinglée" while `revision` is `null` in `models.lock.json` (see "Model weights on the Hub").
 
-**Local build, for local verification only.** To test the image before the weights are published and pinned, take the artifacts from a local folder (named build context `artifacts`) instead of the Hub. Never use this image to deploy: its weights are not tied to a pinned revision (the API reports `local`).
+**Local build, for local verification only.** To test the image before the weights are published and pinned, take the artifacts from a local folder (named build context `artifacts`) instead of the Hub. The folder is not tracked by Git (ADR-0016) but read from the disk, so it must hold the real weights first (`uv run tag-suggest-download` or `uv run tag-suggest-train`). Never use this image to deploy: its weights are not tied to a pinned revision (the API reports `local`).
 
 ```bash
 docker build -t tag-suggest:local --build-arg ARTIFACTS_SOURCE=local --build-context artifacts=lab1/artifacts .
@@ -270,7 +272,7 @@ The Nginx limit on `/api/` (`client_max_body_size 2m`) is above the API batch li
 
 `.github/workflows/ci.yml` runs on every push and pull request (a new run cancels the obsolete one on the same ref; `contents: read` only; checkout without Git LFS, ADR-0003):
 
-- job `test`: `uv sync --frozen` (uv cache keyed on `uv.lock`, CPU torch), `uv run ruff check`, `uv run pytest -m "not integration"`, then the integration test: `tag-suggest-download --model classic` into a clean folder (`TAG_SUGGEST_ARTIFACTS_DIR`) and `uv run pytest -m integration`;
+- job `test`: `uv sync --frozen` (uv cache keyed on `uv.lock`, CPU torch), `uv run ruff check`, `uv run pytest -m "not integration"` (every test of `tests/`, including `test_data.py` and `test_metrics.py`), then the integration test: `tag-suggest-download --model classic` into a clean folder (`TAG_SUGGEST_ARTIFACTS_DIR`) and `uv run pytest -m integration`;
 - job `image`: Docker build with Buildx and layer cache (`type=gha`, nothing is pushed), then `scripts/smoke_test.sh` on the built image. The weights layer only depends on `models.lock.json`, so BERT is downloaded again only when the pinned revision changes.
 
 The integration test and the image need the weights on the Hub. While `revision` is `null` in `models.lock.json` (see "Model weights on the Hub"), a first job `pin` reports `aucune révision épinglée : intégration et image sautées` as a warning, and both are skipped instead of failing. They run, and must pass, as soon as a revision is pinned.
