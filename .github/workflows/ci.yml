@@ -68,7 +68,7 @@ jobs:
         run: uv run pytest -m "not integration"
       - name: Télécharger l'artefact classique du Hub
         if: needs.pin.outputs.pinned == 'true'
-        # Dossier propre : le checkout sans LFS laisse des pointeurs dans lab1/artifacts.
+        # Dossier propre, hors du repo : lab1/artifacts n'est pas suivi par Git (ADR-0016).
         run: uv run tag-suggest-download --model classic --dest "$RUNNER_TEMP/artifacts"
       - name: Test d'intégration
         if: needs.pin.outputs.pinned == 'true'

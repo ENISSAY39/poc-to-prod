@@ -1,3 +1,5 @@
+# lab1/artifacts/ n'est plus suivi (ADR-0016) : ces règles restent pour l'historique et comme
+# garde-fou (un poids ajouté de force irait dans LFS, pas dans un blob Git).
 *.safetensors filter=lfs diff=lfs merge=lfs -text
 *.joblib filter=lfs diff=lfs merge=lfs -text
 *.sh text eol=lf

@@ -9,4 +9,4 @@ Le code du lab 1 vit dans des scripts (`lab1/scripts/`) qu'on ne peut lancer que
 
 ## Consequences
 
-L'entraînement et la suggestion en ligne de commande deviennent des commandes du package, qui remplacent `python scripts/train.py` et `python scripts/predict.py`. L'interface suggesteur reste celle du lab 1 : `vocabulary` et `suggest(titles, k)`. Le CLAUDE.md, le README et la spécification du lab sont mis à jour avec la migration. Les tests de `data.py` et `metrics.py`, écrits par l'utilisateur, suivent le package.
+L'entraînement et la suggestion en ligne de commande deviennent des commandes du package, qui remplacent `python scripts/train.py` et `python scripts/predict.py`. L'interface suggesteur reste celle du lab 1 : `vocabulary` et `suggest(titles, k)`. Le CLAUDE.md, le README et la spécification du lab sont mis à jour avec la migration. Les tests de `data.py` et `metrics.py` suivent le package.

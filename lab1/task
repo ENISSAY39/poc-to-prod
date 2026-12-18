@@ -57,8 +57,8 @@ pour la modélisation ; voir docs/adr/0006-package-unique-tag-suggest.md)
     (api/ et ui/ : prévus par d'autres tickets ; l'interface ne parle à l'API qu'en
     HTTP, l'API dépend des modèles, jamais l'inverse)
   lab1/artifacts/<model>/   manifest.json (type, vocabulaire, versions, date, commit), modèle,
-                            metrics.json, test_post_ids.json (poids versionnés avec Git LFS ;
-                            voir docs/adr/0007-format-d-artefact-et-chargeur-commun.md)
+                            metrics.json, test_post_ids.json (dossier ignoré par Git, poids sur le
+                            HF Hub ; voir docs/adr/0003 et 0007)
   tests/                    pytest sur data.py et metrics.py (écrits par l'étudiant,
                             hors du périmètre des tickets)
   lab1/eda.ipynb            EDA (conservée)
