@@ -5,3 +5,4 @@ __pycache__/
 !lab1/stackoverflow_posts.csv
 !tag_suggest/ui/sample_titles.csv
 checkpoints/
+.claude/
