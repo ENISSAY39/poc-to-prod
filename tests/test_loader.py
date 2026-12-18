@@ -15,6 +15,7 @@ import pytest
 from tiny_bert import save_tiny_bert
 
 from tag_suggest.models import ArtifactError, load_artifact
+from tag_suggest.models.artifact import read_manifest
 from tag_suggest.models.classic import ClassicSuggester
 
 VOCABULARY = ["python", "java", "c#"]
@@ -242,3 +243,42 @@ def test_bert_artifact_without_config_is_refused(bert_dir):
 
     with pytest.raises(ArtifactError, match="config.json"):
         load_artifact(bert_dir)
+
+
+# --- révision des données : champ facultatif du manifeste (ADR-0016) ---
+
+
+def test_manifest_without_data_revision_still_loads(classic_dir):
+    # Les artefacts publiés avant ce champ n'en ont pas.
+    edit_manifest(classic_dir, data_revision=...)
+
+    assert "data_revision" not in json.loads((classic_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert load_artifact(classic_dir).vocabulary == VOCABULARY
+    assert read_manifest(classic_dir).data_revision is None
+
+
+def test_saving_a_model_notes_the_revision_of_its_data(tmp_path, classic_model):
+    classic_model.save(tmp_path / "with", data_revision="sha256:abc123")
+    classic_model.save(tmp_path / "without")
+
+    assert read_manifest(tmp_path / "with").data_revision == "sha256:abc123"
+    assert read_manifest(tmp_path / "without").data_revision is None
+    assert load_artifact(tmp_path / "with").vocabulary == VOCABULARY
+
+
+def test_manifest_with_a_data_revision_that_is_not_text_is_refused(classic_dir):
+    edit_manifest(classic_dir, data_revision=42)
+
+    with pytest.raises(ArtifactError, match="data_revision"):
+        load_artifact(classic_dir)
+
+
+def test_bert_artifact_notes_the_revision_of_its_data(tmp_path):
+    from tag_suggest.models.artifact import write_manifest
+
+    directory = tmp_path / "bert"
+    save_tiny_bert(directory, VOCABULARY)
+    write_manifest(directory, "bert", VOCABULARY, ["transformers", "torch"], data_revision="sha256:abc123")
+
+    assert read_manifest(directory).data_revision == "sha256:abc123"
+    assert load_artifact(directory).vocabulary == VOCABULARY

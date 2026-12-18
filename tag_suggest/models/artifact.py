@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import platform
 import subprocess
-from dataclasses import asdict, dataclass
+from dataclasses import MISSING, asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -36,6 +36,9 @@ class Manifest:
     libraries: dict[str, str]
     trained_at: str
     git_commit: str | None
+    # Révision du dataset d'entraînement (ADR-0016). Facultatif : les artefacts publiés avant
+    # ce champ n'en ont pas et restent lisibles.
+    data_revision: str | None = None
 
 
 def installed_version(distribution: str) -> str:
@@ -66,11 +69,13 @@ def write_manifest(
     library_names: list[str],
     trained_at: str | None = None,
     git_commit: str | None = None,
+    data_revision: str | None = None,
 ) -> Manifest:
     """Écrit `manifest.json` dans `directory`.
 
     Par défaut la date est maintenant et le commit est celui du repo courant ; les deux
-    peuvent être imposés (réexport d'un artefact ancien).
+    peuvent être imposés (réexport d'un artefact ancien). `data_revision` note le dataset
+    d'entraînement, quand il en a une.
     """
     manifest = Manifest(
         format_version=FORMAT_VERSION,
@@ -80,6 +85,7 @@ def write_manifest(
         | {name: installed_version(name) for name in library_names},
         trained_at=trained_at or datetime.now().astimezone().isoformat(timespec="seconds"),
         git_commit=git_commit or _git_commit(),
+        data_revision=data_revision,
     )
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -107,7 +113,8 @@ def read_manifest(directory: str | Path) -> Manifest:
             f"{path} : version de format {raw['format_version']!r} inconnue "
             f"(ce code lit la version {FORMAT_VERSION})"
         )
-    missing = [name for name in Manifest.__dataclass_fields__ if name not in raw]
+    required = [f.name for f in fields(Manifest) if f.default is MISSING]
+    missing = [name for name in required if name not in raw]
     if missing:
         raise ArtifactError(f"{path} : champs obligatoires absents : {', '.join(missing)}")
     if not isinstance(raw["type"], str):
@@ -117,7 +124,9 @@ def read_manifest(directory: str | Path) -> Manifest:
         raise ArtifactError(f"{path} : vocabulary doit être une liste de tags (chaînes)")
     if not isinstance(raw["libraries"], dict):
         raise ArtifactError(f"{path} : libraries doit être un objet JSON")
-    return Manifest(**{name: raw[name] for name in Manifest.__dataclass_fields__})
+    if raw.get("data_revision") is not None and not isinstance(raw["data_revision"], str):
+        raise ArtifactError(f"{path} : data_revision doit être une chaîne ou null")
+    return Manifest(**{name: raw[name] for name in Manifest.__dataclass_fields__ if name in raw})
 
 
 def _load_classic(directory: Path, manifest: Manifest) -> Suggester:

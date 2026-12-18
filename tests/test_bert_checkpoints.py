@@ -18,6 +18,7 @@ from tiny_bert import save_tiny_bert
 
 from tag_suggest.models import bert as bert_module
 from tag_suggest.models import load_artifact
+from tag_suggest.models.artifact import read_manifest
 from tag_suggest.models.bert import BertSuggester, Hyperparameters
 from tag_suggest.models.checkpoints import BEST_FILE, LAST_FILE, CheckpointError
 
@@ -280,3 +281,13 @@ def test_a_new_training_without_resume_ignores_the_checkpoints_of_the_previous_o
     best = torch.load(checkpoints / BEST_FILE, map_location="cpu", weights_only=True)
     artifact = final_weights(fresh, tmp_path / "artifact")
     assert_same_weights({name: artifact[name] for name in best}, best)
+
+
+def test_the_artifact_notes_the_revision_of_the_training_data(make_model, script_f1, tmp_path):
+    script_f1([0.1, 0.2, 0.3])
+    model = train(make_model())
+
+    model.save(tmp_path / "artifact", data_revision="sha256:abc123")
+
+    assert read_manifest(tmp_path / "artifact").data_revision == "sha256:abc123"
+    assert load_artifact(tmp_path / "artifact").vocabulary == VOCABULARY
