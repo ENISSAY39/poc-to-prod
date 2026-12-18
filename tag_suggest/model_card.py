@@ -84,6 +84,7 @@ def render(records: Sequence[dict[str, Any]]) -> str:
         "",
         f"Entraîné le {_day(current.get('date'))} ({verdict(current)}).",
         "",
+        f"- vocabulaire : {_vocabulary(current)} ;",
         f"- données : révision `{data.get('revision', NOT_AVAILABLE)}`, posts les plus récents du "
         f"{_day(data.get('newest_post'))} ;",
         f"- baseline : révision des poids `{current.get('baseline_revision') or NOT_AVAILABLE}` ;",
@@ -95,7 +96,9 @@ def render(records: Sequence[dict[str, Any]]) -> str:
         _row("récent", counts.get("recent"), current["new"]["recent_test"]),
         "",
         "Le test historique est le test set du premier entraînement, figé : il rend ce modèle comparable à "
-        "tous les précédents. Le test récent est un tirage figé de posts des 12 derniers mois.",
+        "tous les précédents. Le test récent est un tirage figé de posts des 12 derniers mois. Les bonnes "
+        "réponses d'un post sont ses tags présents dans le vocabulaire du nouveau modèle ; le F1 macro, "
+        "moyenne sur tout ce vocabulaire, y compte 0 pour les tags absents du test.",
         "",
         "Le modèle remplacé, sur les mêmes tests :",
         "",
@@ -104,10 +107,12 @@ def render(records: Sequence[dict[str, Any]]) -> str:
         _row("historique", counts.get("historical"), previous.get("historical_test")),
         _row("récent", counts.get("recent"), previous.get("recent_test")),
         "",
+        *_restricted(current, header, separator),
         "## Historique des réentraînements",
         "",
-        "| Date | Décision | F1 micro historique | F1 micro récent | Posts jusqu'au | Révision des données |",
-        "|---|---|---|---|---|---|",
+        "| Date | Décision | Tags | F1 micro historique | F1 micro récent | Posts jusqu'au | "
+        "Révision des données |",
+        "|---|---|---|---|---|---|---|",
     ]
     for record in reversed([record for record in records if record.get("model") == MODEL]):
         new = record.get("new", {})
@@ -117,6 +122,7 @@ def render(records: Sequence[dict[str, Any]]) -> str:
                 [
                     _day(record.get("date")),
                     verdict(record),
+                    str(record.get("vocabulary", {}).get("new", NOT_AVAILABLE)),
                     _score(new.get("historical_test"), "f1_micro"),
                     _score(new.get("recent_test"), "f1_micro"),
                     _day(record.get("data", {}).get("newest_post")),
@@ -134,6 +140,39 @@ def render(records: Sequence[dict[str, Any]]) -> str:
         "",
     ]
     return "\n".join(lines)
+
+
+def _vocabulary(record: dict[str, Any]) -> str:
+    vocabulary = record.get("vocabulary")
+    if not vocabulary:
+        return NOT_AVAILABLE
+    text = f"{vocabulary['new']} tags (le modèle remplacé en connaissait {vocabulary['old']})"
+    if vocabulary.get("min_tag_examples"):
+        text += f", ceux qui ont au moins {vocabulary['min_tag_examples']} posts d'entraînement"
+    return text
+
+
+def _restricted(record: dict[str, Any], header: str, separator: str) -> list[str]:
+    """Le tableau restreint aux tags du modèle remplacé, quand il y en a un."""
+    restricted = record.get("restricted_to_published_tags")
+    if not restricted:
+        return []
+    counts = restricted["n_test"]
+    lines = [
+        f"Sur les seuls {restricted['tags']} tags du modèle remplacé (à titre informatif), le nouveau modèle "
+        "puis le remplacé :",
+        "",
+    ]
+    for side in ("new", "old"):
+        scores = restricted[side]
+        lines += [
+            header,
+            separator,
+            _row("historique", counts["historical"], scores["historical_test"]),
+            _row("récent", counts["recent"], scores["recent_test"]),
+            "",
+        ]
+    return lines
 
 
 def _memory(record: dict[str, Any]) -> str:

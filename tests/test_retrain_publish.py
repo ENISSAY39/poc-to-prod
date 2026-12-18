@@ -26,6 +26,7 @@ from retrain_support import (
     PULL_REQUEST_URL,
     WEIGHTS_REPO,
     WEIGHTS_REVISION,
+    publish_classic_that_knows,
     publish_same_classic,
     publish_weak_classic,
     tree_of,
@@ -147,7 +148,23 @@ def test_the_model_card_is_in_the_same_commit_with_the_metrics_and_the_data_date
     assert "2026-03-01" in card  # le post le plus récent du dataset
     assert line["data"]["newest_post"] == "2026-03-01"
     assert line["data"]["revision"] in card
+    assert "6 tags (le modèle remplacé en connaissait 6), ceux qui ont au moins 5 posts" in card
     assert b"\r" not in hub_fake.tree["README.md"]
+
+
+def test_the_model_card_gives_the_scores_on_the_tags_of_the_replaced_model(bench, hub_fake, gh_fake):
+    publish_classic_that_knows(hub_fake, ["python", "java"])
+
+    bench.run()
+
+    card = hub_fake.tree["README.md"].decode("utf-8")
+    (line,) = bench.history_lines()
+    restricted = line["restricted_to_published_tags"]
+    assert "Sur les seuls 2 tags du modèle remplacé" in card
+    assert f"{restricted['old']['recent_test']['f1_micro']:.4f}" in card
+    (pr,) = gh_fake.pull_requests
+    assert "2 tags (publié) -> 6 tags (nouveau)" in pr["stdin"]
+    assert "sur les seuls 2 tags du modèle publié" in pr["stdin"]
 
 
 def test_the_model_card_is_drawn_from_the_history_including_past_retrainings(bench, hub_fake, weak):

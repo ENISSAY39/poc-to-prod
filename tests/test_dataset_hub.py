@@ -44,7 +44,7 @@ def make_dataset(directory):
         }
     )
     dataset = prepare.prepare_dataset(
-        posts, ["python", "java"], historical_test_ids=[1, 2, 3], recent_test_ids=[18, 19]
+        posts, historical_test_ids=[1, 2, 3], recent_test_ids=[18, 19], min_tag_examples=1
     )
     prepare.write_dataset(dataset, directory)
     return directory, dataset

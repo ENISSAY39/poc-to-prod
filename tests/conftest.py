@@ -37,7 +37,10 @@ def client(registry):
 def dataset(tmp_path):
     """Un petit dataset préparé (6 tags, un test historique et un test récent) dans `tmp_path/dataset`."""
     posts, historical, recent = make_posts()
-    prepared = prepare.prepare_dataset(posts, VOCABULARY, historical, seed=5, recent_test_ids=recent)
+    prepared = prepare.prepare_dataset(
+        posts, historical, seed=5, recent_test_ids=recent, min_tag_examples=5
+    )
+    assert sorted(prepared.vocabulary) == sorted(VOCABULARY)
     prepare.write_dataset(prepared, tmp_path / "dataset")
     return prepared
 

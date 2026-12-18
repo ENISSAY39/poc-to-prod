@@ -57,6 +57,17 @@ def build_vocabulary(posts: pd.DataFrame, size: int = DEFAULT_VOCABULARY_SIZE) -
     return [tag for tag, _ in ranked[:size]]
 
 
+def frequent_tags(posts: pd.DataFrame, min_examples: int) -> list[str]:
+    """Les tags portés par au moins `min_examples` posts, du plus fréquent au moins fréquent.
+
+    Le vocabulaire du réentraînement (ADR-0017) : il suit les données, sans taille fixée d'avance.
+    Les ex aequo sont départagés par ordre alphabétique.
+    """
+    counts = Counter(tag for tags in posts["tags"] for tag in set(tags))
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return [tag for tag, count in ranked if count >= min_examples]
+
+
 def restrict_to_vocabulary(posts: pd.DataFrame, vocabulary: list[str]) -> pd.DataFrame:
     """Retire des posts les tags hors vocabulaire, puis exclut les posts qui n'en ont plus."""
     known = set(vocabulary)

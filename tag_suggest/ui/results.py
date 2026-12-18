@@ -68,6 +68,23 @@ def merge_batch_results(original: bytes, rows: list[dict]) -> pd.DataFrame:
     return merged
 
 
+def metrics_caption(models: dict, labels: dict[str, str]) -> str:
+    """La légende du tableau des métriques : le nombre de tags que connaît chaque modèle (ADR-0017).
+
+    Des modèles au vocabulaire différent n'ont pas les mêmes bonnes réponses : leurs chiffres ne se
+    comparent pas directement, et la légende le dit.
+    """
+    sizes = {name: len((info or {}).get("vocabulary") or []) for name, info in models.items()}
+    known = " ; ".join(f"{labels.get(name, name)} : {size}" for name, size in sizes.items())
+    caption = f"Mesurées sur le test historique. Tags connus : {known}."
+    if len(set(sizes.values())) > 1:
+        caption += (
+            " Les modèles n'ont pas le même vocabulaire, donc pas les mêmes bonnes réponses : "
+            "ne comparez pas leurs chiffres directement."
+        )
+    return caption
+
+
 def metrics_table(models: dict) -> pd.DataFrame:
     """Métriques de test par modèle (une ligne par modèle), d'après la réponse de `GET /api/models`.
 

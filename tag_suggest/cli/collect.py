@@ -1,7 +1,7 @@
 """Collecte des posts de l'API Stack Exchange et fige le test récent (ADR-0016).
 
     STACKEXCHANGE_KEY=... tag-suggest-collect [--target N] [--recent-size N] [--max-requests N]
-                                              [--cache-dir D] [--recent-test F] [--reference D]
+                                              [--cache-dir D] [--recent-test F]
 
 La clé API gratuite (stackapps.com) se lit dans la variable d'environnement `STACKEXCHANGE_KEY`, jamais
 dans un argument, un fichier ou un log : 10 000 requêtes par jour. Sans clé, la commande marche avec le
@@ -11,9 +11,10 @@ date, le titre et les tags sont gardés, dans `data/stackexchange/`.
 Une collecte interrompue (quota épuisé, panne réseau, Ctrl-C) reprend en relançant la même commande, sans
 refaire les requêtes déjà faites. Tout l'état de reprise tient dans un seul dossier (`--cache-dir`, défaut
 `data/stackexchange/` : `pages.jsonl` et `state.json`), qu'un workflow peut mettre en cache. Le test récent
-(`--recent-size` posts des 12 derniers mois qui ont un tag du vocabulaire) est tiré une seule fois, dans
-`data/recent_test.jsonl` : s'il existe, la commande n'y touche pas. Le vocabulaire est celui de l'artefact
-de référence (`--reference`), comme pour `tag-suggest-prepare`.
+(`--recent-size` posts tirés au hasard parmi ceux des 12 derniers mois, quels que soient leurs tags,
+ADR-0017) est tiré une seule fois, dans `data/recent_test_all_tags.jsonl` : s'il existe, la commande n'y
+touche pas. S'il manque alors que la collecte est faite, `--max-requests 0` le tire du cache sans aucune
+requête à l'API.
 
 La commande ne pose jamais de question : elle peut tourner sans surveillance. Codes de sortie :
 
@@ -37,10 +38,8 @@ from typing import NoReturn
 
 import httpx
 
-from tag_suggest import data, prepare, stackexchange
-from tag_suggest.cli.prepare import reference_vocabulary
-from tag_suggest.models.artifact import ArtifactError
-from tag_suggest.paths import ARTIFACTS_DIR, RECENT_TEST_FILE, STACKEXCHANGE_DIR
+from tag_suggest import stackexchange
+from tag_suggest.paths import RECENT_TEST_FILE, STACKEXCHANGE_DIR
 
 KEY_VARIABLE = "STACKEXCHANGE_KEY"
 RESUME_NOTE = "les requêtes déjà faites ne sont pas refaites."
@@ -81,13 +80,6 @@ def main(
     )
     parser.add_argument("--cache-dir", type=Path, default=STACKEXCHANGE_DIR, help="défaut : %(default)s")
     parser.add_argument("--recent-test", type=Path, default=RECENT_TEST_FILE, help="défaut : %(default)s")
-    parser.add_argument(
-        "--reference",
-        type=Path,
-        default=ARTIFACTS_DIR / "classic",
-        help="dossier de l'artefact publié, dont le vocabulaire sert au test récent (défaut : %(default)s)",
-    )
-    parser.add_argument("--lab1-csv", type=Path, default=data.DEFAULT_CSV)
     args = parser.parse_args(argv)
 
     key = os.environ.get(KEY_VARIABLE, "").strip() or None
@@ -96,22 +88,15 @@ def main(
     else:
         print(f"Sans clé ({KEY_VARIABLE} absente) : 300 requêtes par jour seulement")
 
+    recent_test_path = args.recent_test if args.recent_size > 0 else None
+    if recent_test_path is not None and recent_test_path.exists():
+        print(f"Test récent déjà figé ({recent_test_path}) : il n'est pas retiré")
     try:
-        recent_test_path, vocabulary = None, ()
-        if args.recent_size > 0:
-            recent_test_path = args.recent_test
-            if recent_test_path.exists():
-                print(f"Test récent déjà figé ({recent_test_path}) : il n'est pas retiré")
-            else:
-                lab1 = prepare.read_lab1_csv(args.lab1_csv)
-                vocabulary, origin = reference_vocabulary(args.reference, lab1)
-                print(f"Vocabulaire : {len(vocabulary)} tags ({origin})")
         report = stackexchange.collect(
             args.cache_dir,
             key=key,
             target=args.target,
             recent_test_path=recent_test_path,
-            vocabulary=vocabulary,
             recent_size=args.recent_size,
             max_requests=args.max_requests,
             transport=transport,
@@ -122,7 +107,7 @@ def main(
         if error.resumable:
             _stop(EXIT_RESUME, f"Erreur : {error}. Relancez la même commande pour reprendre : {RESUME_NOTE}")
         _stop(EXIT_ERROR, f"Erreur : {error}")
-    except (prepare.PrepareError, ArtifactError, OSError) as error:
+    except OSError as error:
         _stop(EXIT_ERROR, f"Erreur : {error}")
     except KeyboardInterrupt:
         _stop(EXIT_RESUME, f"Interrompu : relancez la même commande pour reprendre : {RESUME_NOTE}")
@@ -136,7 +121,7 @@ def main(
     if report.recent_test_new:
         size = f"{report.recent_test} posts"
         if report.recent_test < args.recent_size:
-            size += f" sur {args.recent_size} demandés (trop peu de posts récents avec un tag du vocabulaire)"
+            size += f" sur {args.recent_size} demandés (trop peu de posts récents collectés)"
         print(f"Test récent figé : {size}, dans {args.recent_test}")
     elif recent_test_path is not None and not report.recent_test:
         print("Test récent : pas encore tiré (il l'est quand toutes ses requêtes sont faites)")

@@ -12,3 +12,7 @@ Les artefacts du lab 1 ne sont pas portables : le pickle du modèle classique ne
 ## Consequences
 
 Le fichier de vocabulaire séparé disparaît, puisque le vocabulaire est dans le manifeste. Les rapports d'entraînement (métriques, identifiants du test set) restent. Les deux artefacts existants sont réexportés au nouveau format sans réentraînement, donc les métriques du README restent valables. Changer de version mineure de scikit-learn oblige à réexporter l'artefact classique. Le Hub héberge ces dossiers tels quels (ADR-0003).
+
+## Amendement
+
+Amendé par l'ADR-0017 : le pipeline d'un modèle classique réentraîné contient un classifieur de `tag_suggest` (`models.linear.SparseLogisticOvR`). Son artefact n'est plus indépendant de notre code : ce module ne se déplace pas sans réentraîner.

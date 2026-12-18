@@ -19,7 +19,7 @@ import logging
 import math
 import os
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,7 +34,7 @@ FIRST_YEAR = 2010
 PAGE_SIZE = 100  # le maximum de l'API
 DEFAULT_TARGET = 50_000
 DEFAULT_RECENT_SIZE = 2_000  # taille du test récent
-RECENT_OVERSAMPLE = 2  # on demande deux fois plus : environ 6 posts récents sur 10 ont un tag du vocabulaire
+RECENT_OVERSAMPLE = 2  # deux fois plus de posts que le test n'en garde : tiré au hasard parmi eux
 RECENT_DAYS = 365  # « les 12 derniers mois »
 DEFAULT_SEED = 42  # graine du tirage du test récent
 
@@ -154,14 +154,15 @@ def read_posts(cache_dir: str | Path, key_prefix: str = "") -> list[dict]:
     return list(posts.values())
 
 
-def draw_recent_test(
-    pool: list[dict], vocabulary: Collection[str], size: int, seed: int = DEFAULT_SEED
-) -> list[dict]:
-    """Tire `size` posts au hasard (graine fixe) parmi ceux qui ont un tag du vocabulaire, par identifiant."""
-    known = set(vocabulary)
-    usable = sorted((post for post in pool if known & set(post["tags"])), key=lambda post: post["post_id"])
-    chosen = np.random.default_rng(seed).permutation(len(usable))[:size]
-    return [usable[index] for index in sorted(chosen)]
+def draw_recent_test(pool: list[dict], size: int, seed: int = DEFAULT_SEED) -> list[dict]:
+    """Tire `size` posts au hasard (graine fixe) parmi tous ceux de `pool`, rendus par identifiant.
+
+    Aucun filtre sur les tags (ADR-0017) : le test récent mesure un modèle sur les questions
+    d'aujourd'hui, quels que soient les tags qu'il connaît.
+    """
+    ordered = sorted(pool, key=lambda post: post["post_id"])
+    chosen = np.random.default_rng(seed).permutation(len(ordered))[:size]
+    return [ordered[index] for index in sorted(chosen)]
 
 
 def write_recent_test(path: Path, posts: list[dict]) -> None:
@@ -281,7 +282,6 @@ def collect(
     key: str | None = None,
     target: int = DEFAULT_TARGET,
     recent_test_path: str | Path | None = None,
-    vocabulary: Collection[str] = (),
     recent_size: int = DEFAULT_RECENT_SIZE,
     max_requests: int | None = None,
     transport: httpx.BaseTransport | None = None,
@@ -295,9 +295,9 @@ def collect(
     S'arrête, sans erreur, quand l'API annonce un quota épuisé ou après `max_requests` requêtes ;
     attend le `backoff` demandé par l'API avant chaque requête suivante.
 
-    Avec `recent_test_path`, tire le test récent une seule fois : `recent_size` posts des 12
-    derniers mois qui ont un tag de `vocabulary`, écrits dans ce fichier une fois toutes ses requêtes
-    faites. Si le fichier existe déjà, il n'est ni refait ni modifié, et aucune requête n'y est consacrée.
+    Avec `recent_test_path`, tire le test récent une seule fois : `recent_size` posts au hasard parmi
+    ceux des 12 derniers mois, écrits dans ce fichier une fois toutes ses requêtes faites. Si le
+    fichier existe déjà, il n'est ni refait ni modifié, et aucune requête n'y est consacrée.
     """
     if target < 0:
         raise ValueError(f"target doit être positif (reçu {target})")
@@ -331,11 +331,9 @@ def collect(
 
     recent_test_new = False
     if draw and all(f"r:{index}" in cache.done for index in range(recent_requests)):
-        recent = draw_recent_test(read_posts(cache_dir, "r:"), vocabulary, recent_size)
+        recent = draw_recent_test(read_posts(cache_dir, "r:"), recent_size)
         if not recent:
-            raise CollectError(
-                "aucun des posts récents collectés n'a de tag du vocabulaire : test récent non tiré"
-            )
+            raise CollectError("aucun post récent collecté : test récent non tiré")
         write_recent_test(recent_path, recent)
         recent_test_new = True
     return CollectReport(

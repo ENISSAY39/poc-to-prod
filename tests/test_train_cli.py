@@ -45,7 +45,7 @@ def prepared(tmp_path):
             "source": "lab1",
         }
     )
-    dataset = prepare.prepare_dataset(posts, VOCABULARY, HISTORICAL, seed=5)
+    dataset = prepare.prepare_dataset(posts, HISTORICAL, seed=5, min_tag_examples=5)
     return prepare.write_dataset(dataset, tmp_path / "dataset"), dataset
 
 
@@ -67,8 +67,11 @@ def test_trains_on_the_prepared_dataset_and_evaluates_on_the_historical_test(tmp
     assert json.loads((output / "test_post_ids.json").read_text(encoding="utf-8")) == HISTORICAL
     manifest = read_manifest(output)
     assert manifest.data_revision == dataset.revision
-    assert manifest.vocabulary == VOCABULARY
-    assert load_artifact(output).vocabulary == VOCABULARY
+    assert sorted(dataset.vocabulary) == sorted(VOCABULARY)
+    assert manifest.vocabulary == dataset.vocabulary
+    assert load_artifact(output).vocabulary == dataset.vocabulary
+    # Vocabulaire tiré des données : le réglage du réentraînement (coefficients creux, ADR-0017).
+    assert (metrics["min_tag_examples"], metrics["max_weights_per_tag"]) == (5, 5000)
 
 
 def test_the_model_trained_on_the_dataset_learns_from_it(tmp_path, prepared):
@@ -112,5 +115,6 @@ def test_the_csv_of_the_lab_is_still_the_default_source(tmp_path):
     )
     assert metrics["seed"] == 42
     assert "data_revision" not in metrics
+    assert "max_weights_per_tag" not in metrics  # le flux du lab 1 ne change pas
     assert read_manifest(output).data_revision is None
     assert load_artifact(output).vocabulary

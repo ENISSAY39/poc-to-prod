@@ -76,4 +76,19 @@ answer="$(curl -fsS -X POST "${BASE}/api/suggestions" \
 echo "   $answer"
 echo "$answer" | grep -q '"python"' || fail "la suggestion ne contient pas le tag python"
 
+# Un modèle réentraîné sur le vocabulaire élargi (ADR-0017) doit suggérer les tags récents. Le modèle
+# du lab, à 50 tags, ne connaît pas typescript : la vérification est alors sautée.
+echo "== Vocabulaire élargi"
+models="$(curl -fsS "${BASE}/api/models")" || fail "GET /api/models a échoué"
+if grep -q '"typescript"' <<<"$models"; then
+    answer="$(curl -fsS -X POST "${BASE}/api/suggestions" \
+        -H "Content-Type: application/json" \
+        -d '{"title": "How to declare a variable in TypeScript", "model": "classic", "k": 3}')" \
+        || fail "POST /api/suggestions a échoué"
+    echo "   $answer"
+    grep -q '"typescript"' <<<"$answer" || fail "la suggestion ne contient pas le tag typescript"
+else
+    echo "   le modèle servi ne connaît pas typescript : non vérifié"
+fi
+
 echo "== OK"
