@@ -85,6 +85,14 @@ def publish_weak_classic(hub_fake, dataset) -> None:
     ).save(hub_fake.published / "classic", data_revision="sha256:old-data")
 
 
+def publish_classic_that_knows(hub_fake, tags: list[str]) -> None:
+    """Un modèle classique publié qui ne connaît que `tags` (et les a bien appris)."""
+    titles = [f"{PHRASES.get(tag, tag)} number {i}" for tag in tags for i in range(10)]
+    labels = [[tag] for tag in tags for _ in range(10)]
+    suggester = ClassicSuggester(tags, C_grid=(1,)).fit(titles, labels, titles, labels)
+    suggester.save(hub_fake.published / "classic")
+
+
 def publish_same_classic(hub_fake, tmp_path: Path, dataset) -> None:
     """Un modèle classique publié entraîné comme le nouveau : exactement les mêmes métriques."""
     train_cli.main(

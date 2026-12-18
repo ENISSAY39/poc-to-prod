@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from tag_suggest.ui.client import ApiError, TagSuggestClient
-from tag_suggest.ui.results import merge_batch_results, metrics_table
+from tag_suggest.ui.results import merge_batch_results, metrics_caption, metrics_table
 
 
 def make_client(handler) -> TagSuggestClient:
@@ -198,6 +198,23 @@ def test_metrics_table_lists_the_main_test_metrics_of_each_model_and_ignores_nes
     assert table.loc["bert", "precision@3"] == 0.335
     assert "val_f1_micro_by_C" not in table.columns
     assert "C" not in table.columns
+
+
+def test_metrics_caption_gives_the_number_of_tags_of_each_model():
+    models = {"classic": {"vocabulary": ["a", "b"]}, "bert": {"vocabulary": ["a", "b"]}}
+
+    caption = metrics_caption(models, {"classic": "Classique", "bert": "BERT"})
+
+    assert caption == "Mesurées sur le test historique. Tags connus : Classique : 2 ; BERT : 2."
+
+
+def test_metrics_caption_warns_when_the_models_do_not_know_the_same_number_of_tags():
+    models = {"classic": {"vocabulary": ["a", "b", "c"]}, "bert": {"vocabulary": ["a"]}}
+
+    caption = metrics_caption(models, {})
+
+    assert "classic : 3 ; bert : 1" in caption
+    assert "ne comparez pas leurs chiffres directement" in caption
 
 
 def test_metrics_table_is_empty_when_the_payload_has_no_metrics():

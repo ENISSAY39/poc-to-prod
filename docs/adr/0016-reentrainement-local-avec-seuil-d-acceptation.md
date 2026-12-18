@@ -14,7 +14,7 @@ Le réentraînement devient **une seule commande, lancée à la main sur le PC**
 - **Données versionnées** dans un dataset **privé** du HF Hub, dont la révision est épinglée dans `models.lock.json` à côté de celle des poids. Il contient le fichier de l'enseignant, qu'on ne republie pas sans son accord.
 - **Historique des métriques** versionné dans le repo : une ligne par modèle et par réentraînement, acceptée ou refusée. La fiche du modèle sur le Hub en est tirée.
 - **Publication et PR** : un modèle accepté (ou `--force`, noté dans l'historique) est publié avec la fiche du repo des poids en un commit du Hub qui ne remplace que `classic/` (le BERT publié reste dans la révision épinglée), puis épinglé, noté dans l'historique, et committé seul avec l'historique sur une nouvelle branche datée dont la PR (ouverte avec `gh`) montre le tableau ancien contre nouveau. Un modèle refusé ne produit pas de PR : sa ligne reste dans l'historique local. La commande refuse de démarrer si les fichiers qu'elle committe sont déjà modifiés ou si on n'est pas sur la branche visée. `--no-publish` fait un essai sans aucune écriture.
-- **Vocabulaire de tags inchangé** (les 50 tags actuels) pour ce premier réentraînement.
+- **Vocabulaire de tags inchangé** (les 50 tags actuels) pour ce premier réentraînement. _Remplacé par l'ADR-0017 : le vocabulaire est tiré des données, et le test récent est tiré sans filtre de tags._
 
 ## Considered Options
 
@@ -22,7 +22,7 @@ Le réentraînement devient **une seule commande, lancée à la main sur le PC**
 - **Réentraînement depuis l'interface** : écarté, le service public ne doit ni entraîner ni publier.
 - **Retirer le test set au sort à chaque fois** : rien à conserver, mais aucune comparaison possible entre deux modèles.
 - **Un seul test set, historique ou récent** : le premier ignore les questions d'aujourd'hui, le second rompt avec les métriques déjà publiées.
-- **Recalculer le top-50** : suivrait l'évolution des tags (le fichier de l'enseignant n'a aucun exemple de 6 des 50 tags), mais changerait le contrat et la comparaison en même temps que les données. Reporté.
+- **Recalculer le top-50** : suivrait l'évolution des tags (le fichier de l'enseignant n'a aucun exemple de 6 des 50 tags), mais changerait le contrat et la comparaison en même temps que les données. Reporté, puis remplacé par l'ADR-0017.
 - **Données dans Git** : simple, mais le repo grossit à chaque collecte.
 
 ## Consequences

@@ -1,11 +1,13 @@
 """Prépare le dataset de réentraînement : CSV du lab 1, posts de l'API, fichier de l'enseignant si présent.
 
     tag-suggest-prepare [--teacher-csv F] [--api-cache D] [--recent-test F] [--reference DOSSIER_ARTEFACT]
-                        [--output D] [--seed N]
+                        [--min-tag-examples N] [--exclude-tags a,b] [--output D] [--seed N]
 
 Le dossier de référence est l'artefact publié (`tag-suggest-download` le met dans lab1/artifacts/) :
-son `test_post_ids.json` donne le test historique, son manifeste le vocabulaire de tags (ADR-0016).
-Sans manifeste, le vocabulaire est recalculé sur le CSV du lab 1, comme à l'entraînement.
+son `test_post_ids.json` donne le test historique (ADR-0016). Le vocabulaire de tags, lui, vient des
+données (ADR-0017) : tous les tags qui ont au moins `--min-tag-examples` posts d'entraînement, sauf
+ceux de `--exclude-tags` (par défaut les catégories de question `advice`, `best-practices` et
+`tooling-recommendation`). Le modèle publié n'en décide plus rien.
 
 Les posts de l'API Stack Exchange, la source principale, viennent du cache de `tag-suggest-collect`.
 Le fichier de l'enseignant est un ajout manuel facultatif : absent au chemin par défaut, la préparation
@@ -13,6 +15,7 @@ continue sans lui et le dit ; donné avec `--teacher-csv` et absent, c'est une e
 
 Le test récent est le fichier figé par `tag-suggest-collect` (jamais retiré au sort ici) : ses posts sont
 absents de l'entraînement et de la validation, et leurs copies par titre normalisé en sont retirées.
+Ceux qui n'ont aucun tag du vocabulaire sont écartés du test (la commande les compte).
 """
 
 from __future__ import annotations
@@ -25,7 +28,6 @@ from pathlib import Path
 import pandas as pd
 
 from tag_suggest import data, prepare
-from tag_suggest.models.artifact import MANIFEST_FILE, ArtifactError, read_manifest
 from tag_suggest.paths import ARTIFACTS_DIR, DATASET_DIR, RECENT_TEST_FILE, STACKEXCHANGE_DIR, TEACHER_CSV
 
 TEST_IDS_FILE = "test_post_ids.json"
@@ -52,13 +54,6 @@ def _read_test_ids(reference: Path) -> list[int]:
     return ids
 
 
-def reference_vocabulary(reference: Path, lab1_posts: pd.DataFrame) -> tuple[list[str], str]:
-    """Le vocabulaire du modèle publié, à défaut celui qu'on recalcule sur le CSV du lab 1."""
-    if (reference / MANIFEST_FILE).exists():
-        return read_manifest(reference).vocabulary, f"manifeste de {reference}"
-    return data.build_vocabulary(lab1_posts), "recalculé sur le CSV du lab 1 (pas de manifeste)"
-
-
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--lab1-csv", type=Path, default=data.DEFAULT_CSV)
@@ -71,7 +66,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--reference",
         type=Path,
         default=ARTIFACTS_DIR / "classic",
-        help="dossier de l'artefact publié : test historique et vocabulaire (défaut : %(default)s)",
+        help="dossier de l'artefact publié : test historique (défaut : %(default)s)",
     )
     parser.add_argument(
         "--api-cache",
@@ -85,13 +80,24 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=RECENT_TEST_FILE,
         help="test récent figé par tag-suggest-collect, facultatif (défaut : %(default)s)",
     )
+    parser.add_argument(
+        "--min-tag-examples",
+        type=int,
+        default=prepare.DEFAULT_MIN_TAG_EXAMPLES,
+        help="posts d'entraînement qu'un tag doit avoir pour entrer au vocabulaire (défaut : %(default)s)",
+    )
+    parser.add_argument(
+        "--exclude-tags",
+        default=",".join(prepare.DEFAULT_EXCLUDED_TAGS),
+        help="tags exclus du vocabulaire, séparés par des virgules ; vide : aucun (défaut : %(default)s)",
+    )
     parser.add_argument("--output", type=Path, default=DATASET_DIR)
     parser.add_argument("--seed", type=int, default=data.DEFAULT_SEED, help="graine du découpage")
     parser.add_argument(
         "--val-fraction",
         type=float,
         default=prepare.DEFAULT_VAL_FRACTION,
-        help="part de la validation dans ce qui reste après le test historique (défaut : %(default)s)",
+        help="part de la validation dans ce qui reste après les tests (défaut : %(default)s)",
     )
     args = parser.parse_args(argv)
 
@@ -108,7 +114,6 @@ def main(argv: Sequence[str] | None = None) -> None:
                 teacher_path, "le fichier de l'enseignant n'est pas dans Git : voir --teacher-csv"
             )
             teacher = prepare.read_teacher_csv(teacher_file)
-        vocabulary, vocabulary_origin = reference_vocabulary(args.reference, lab1)
         api = prepare.read_api_posts(args.api_cache)
         recent = (
             prepare.read_recent_test(args.recent_test)
@@ -119,13 +124,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         sources = [recent, lab1, teacher, api]
         dataset = prepare.prepare_dataset(
             pd.concat([posts for posts in sources if not posts.empty], ignore_index=True),
-            vocabulary,
             test_ids,
             seed=args.seed,
             val_fraction=args.val_fraction,
             recent_test_ids=recent["post_id"],
+            min_tag_examples=args.min_tag_examples,
+            excluded_tags=[tag.strip() for tag in args.exclude_tags.split(",") if tag.strip()],
         )
-    except (prepare.PrepareError, ArtifactError) as error:
+    except prepare.PrepareError as error:
         raise SystemExit(f"Erreur : {error}") from None
 
     prepare.write_dataset(dataset, args.output)
@@ -134,10 +140,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         f"{len(lab1)} posts du lab 1 + {len(teacher)} de l'enseignant + {len(api)} de l'API, "
         f"{report['without_vocabulary_tag']} sans tag du vocabulaire, {report['duplicates']} doublons"
     )
-    print(f"{len(vocabulary)} tags ({vocabulary_origin}), couverture {dataset.coverage:.1%}")
+    print(
+        f"{len(dataset.vocabulary)} tags au vocabulaire (au moins {dataset.min_tag_examples} posts "
+        f"d'entraînement, sur {report['distinct_tags']} tags distincts), couverture {dataset.coverage:.1%}"
+    )
+    if dataset.excluded_tags:
+        print(f"tags exclus : {', '.join(dataset.excluded_tags)}")
     print(f"train/val/test historique = {len(dataset.train)}/{len(dataset.val)}/{len(dataset.test)} posts")
     if len(dataset.recent):
-        print(f"test récent : {len(dataset.recent)} posts de {args.recent_test}")
+        print(
+            f"test récent : {len(dataset.recent)} posts de {args.recent_test} "
+            f"({report['recent_without_vocabulary_tag']} sans tag du vocabulaire, écartés)"
+        )
+    elif len(recent):
+        print(f"test récent : aucun des {len(recent)} posts de {args.recent_test} n'a de tag du vocabulaire")
     else:
         print("pas de test récent : lancez tag-suggest-collect (il le fige) puis préparez de nouveau")
     print(f"Révision {dataset.revision}\nÉcrit dans {args.output}")

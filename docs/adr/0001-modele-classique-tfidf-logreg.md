@@ -11,3 +11,7 @@ Le modèle classique suggère des tags à partir du titre seul. Les titres sont 
 ## Consequences
 
 Il n'y a pas de stemming ni de suppression des caractères spéciaux : les n-grammes de caractères doivent garder `#`, `+` et `.`, qui distinguent `c`, `c#` et `c++`.
+
+## Amendement
+
+Amendé par l'ADR-0017 pour le réentraînement (environ 1 800 tags) : même modèle, `C` dans {1, 4} et, pour chaque tag, ses seuls 5 000 plus grands poids.

@@ -10,11 +10,9 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from fake_stackexchange import FakeStackExchange
-from source_files import write_lab1
 
 from tag_suggest import stackexchange
 from tag_suggest.cli import collect as collect_cli
-from tag_suggest.models.artifact import write_manifest
 
 NOW = datetime(2012, 6, 15, 12, 0, tzinfo=UTC)
 SECRET = "S3CR3T-KEY-0123"
@@ -27,19 +25,12 @@ def no_key(monkeypatch):
 
 @pytest.fixture
 def folders(tmp_path):
-    """Un CSV du lab 1 (vocabulaire recalculé : python, java), un artefact de référence (python, c#)."""
-    lab1 = write_lab1(tmp_path / "posts.csv", ["1,python,1,0,One", "2,python,1,0,Two", "3,java,2,0,Three"])
-    reference = tmp_path / "reference"
-    write_manifest(reference, "classic", ["python", "c#"], [])
-    cache, recent = tmp_path / "cache", tmp_path / "recent.jsonl"
-    return {"lab1": lab1, "reference": reference, "cache": cache, "recent": recent}
+    return {"cache": tmp_path / "cache", "recent": tmp_path / "recent.jsonl"}
 
 
 def run(folders, api, *extra, **options):
     collect_cli.main(
         [
-            "--lab1-csv", str(folders["lab1"]),
-            "--reference", str(folders["reference"]),
             "--cache-dir", str(folders["cache"]),
             "--recent-test", str(folders["recent"]),
             *extra,
@@ -51,7 +42,7 @@ def run(folders, api, *extra, **options):
     )  # fmt: skip
 
 
-def test_collects_the_posts_and_freezes_the_recent_test_of_the_reference_vocabulary(folders, capsys):
+def test_collects_the_posts_and_freezes_a_recent_test_of_all_the_recent_posts(folders, capsys):
     api = FakeStackExchange()
 
     run(folders, api, "--target", "600", "--recent-size", "40")
@@ -59,20 +50,8 @@ def test_collects_the_posts_and_freezes_the_recent_test_of_the_reference_vocabul
     assert len(api.calls) == 6 + 1  # 3 années à 2 pages, plus 80 posts récents demandés
     recent = stackexchange.read_recent_test(folders["recent"])
     assert len(recent) == 40
-    assert all({"python", "c#"} & set(post["tags"]) for post in recent)  # le vocabulaire du manifeste
-    output = capsys.readouterr().out
-    assert "Test récent figé : 40 posts" in output
-    assert "manifeste" in output
-
-
-def test_without_manifest_the_vocabulary_is_recomputed_from_the_lab1_csv(folders):
-    (folders["reference"] / "manifest.json").unlink()
-    api = FakeStackExchange()
-
-    run(folders, api, "--target", "0", "--recent-size", "20")
-
-    recent = stackexchange.read_recent_test(folders["recent"])
-    assert recent and all({"python", "java"} & set(post["tags"]) for post in recent)
+    assert any(post["tags"] == ["rust"] for post in recent)  # aucun filtre sur les tags (ADR-0017)
+    assert "Test récent figé : 40 posts" in capsys.readouterr().out
 
 
 def test_the_key_is_read_from_the_environment_and_never_printed(folders, monkeypatch, capsys):
@@ -176,14 +155,13 @@ def test_an_answer_that_is_not_understood_exits_with_the_error_code(folders, cap
     assert "inattendue" in capsys.readouterr().err
 
 
-def test_a_missing_input_file_exits_with_the_error_code(folders, capsys):
-    folders["lab1"].unlink()
-    (folders["reference"] / "manifest.json").unlink()  # il faut recalculer le vocabulaire sur ce CSV
+def test_a_cache_that_cannot_be_written_exits_with_the_error_code(folders, capsys):
+    folders["cache"].write_text("un fichier à la place du dossier", encoding="utf-8")
 
-    code = exit_of(folders, FakeStackExchange(), "--target", "0", "--recent-size", "20")
+    code = exit_of(folders, FakeStackExchange(), "--target", "300", "--recent-size", "0")
 
     assert code == collect_cli.EXIT_ERROR
-    assert "posts.csv" in capsys.readouterr().err
+    assert "cache" in capsys.readouterr().err
 
 
 def test_a_damaged_cache_exits_with_the_error_code(folders, capsys):
@@ -245,11 +223,9 @@ def test_the_resume_state_is_one_folder_that_can_be_moved_or_cached(folders, tmp
     assert len(api.calls) == 3  # 3 requêtes sur 6 avaient été faites
 
 
-def test_a_recent_test_already_frozen_is_left_alone_and_the_reference_is_not_needed(folders, capsys):
+def test_a_recent_test_already_frozen_is_left_alone(folders, capsys):
     run(folders, FakeStackExchange(), "--target", "0", "--recent-size", "20")
     frozen = folders["recent"].read_bytes()
-    (folders["reference"] / "manifest.json").unlink()
-    folders["lab1"].unlink()  # plus de vocabulaire à lire : le test récent n'est pas retiré de nouveau
     api = FakeStackExchange()
 
     run(folders, api, "--target", "300", "--recent-size", "20")
@@ -259,10 +235,30 @@ def test_a_recent_test_already_frozen_is_left_alone_and_the_reference_is_not_nee
     assert "déjà figé" in capsys.readouterr().out
 
 
-def test_a_pool_too_small_for_the_recent_test_is_reported(folders, capsys):
-    api = FakeStackExchange(tags=[["python"], ["rust"], ["rust"], ["rust"]])
+def test_without_requests_left_a_missing_recent_test_is_drawn_from_the_cache(folders, capsys):
+    run(folders, FakeStackExchange(), "--target", "300", "--recent-size", "20")
+    folders["recent"].unlink()
+    api = FakeStackExchange()
 
-    run(folders, api, "--target", "0", "--recent-size", "40")
+    run(folders, api, "--target", "300", "--recent-size", "20", "--max-requests", "0")
+
+    assert api.calls == []  # tout vient du cache
+    assert len(stackexchange.read_recent_test(folders["recent"])) == 20
+
+
+def test_a_pool_too_small_for_the_recent_test_is_reported(folders, capsys):
+    def handler(request: httpx.Request) -> httpx.Response:
+        question = {"creation_date": 1330000000, "title": "A title", "tags": ["rust"]}
+        items = [{**question, "question_id": i} for i in range(1, 26)]
+        return httpx.Response(200, json={"items": items, "has_more": False, "quota_remaining": 100})
+
+    collect_cli.main(
+        ["--cache-dir", str(folders["cache"]), "--recent-test", str(folders["recent"]), "--target", "0",
+         "--recent-size", "40"],
+        transport=httpx.MockTransport(handler),
+        now=NOW,
+        sleep=lambda seconds: None,
+    )  # fmt: skip
 
     assert "25 posts sur 40" in capsys.readouterr().out
 

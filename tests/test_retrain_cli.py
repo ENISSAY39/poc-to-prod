@@ -23,15 +23,14 @@ from retrain_support import (
     VOCABULARY,
     WEIGHTS_REVISION,
     make_posts,
+    publish_classic_that_knows,
     publish_same_classic,
     publish_weak_classic,
-    title,
 )
 
 from tag_suggest import acceptance, dataset_hub, metrics, prepare
 from tag_suggest.models import load_artifact
 from tag_suggest.models.artifact import read_manifest
-from tag_suggest.models.classic import ClassicSuggester
 
 
 def evaluate(artifact: Path, posts: pd.DataFrame) -> dict[str, float]:
@@ -137,7 +136,7 @@ def test_the_new_artifact_is_complete_and_noted_with_its_data_revision(bench, hu
     bench.run()
 
     directory = bench.candidate
-    assert load_artifact(directory).vocabulary == VOCABULARY
+    assert load_artifact(directory).vocabulary == dataset.vocabulary
     assert read_manifest(directory).data_revision == dataset.revision
     assert json.loads((directory / "test_post_ids.json").read_text(encoding="utf-8")) == sorted(
         int(i) for i in dataset.test["post_id"]
@@ -236,7 +235,8 @@ def test_a_dataset_without_recent_test_gives_a_refusal_that_says_why(
 ):
     posts, historical, _ = make_posts()
     posts = posts[posts["source"] == "lab1"]  # pas de post récent : le dataset n'a pas de test récent
-    prepare.write_dataset(prepare.prepare_dataset(posts, VOCABULARY, historical, seed=5), bench.dataset_dir)
+    smaller = prepare.prepare_dataset(posts, historical, seed=5, min_tag_examples=5)
+    prepare.write_dataset(smaller, bench.dataset_dir)
     publish_weak_classic(hub_fake, dataset)
 
     bench.run()
@@ -279,17 +279,90 @@ def test_a_missing_dataset_is_an_explicit_error(bench, hub_fake, dataset):
     assert hub_fake.downloads == []  # rien n'a été téléchargé pour rien
 
 
-def test_a_published_model_with_another_vocabulary_is_refused_before_training(bench, hub_fake, dataset):
-    other = ClassicSuggester(["python", "java"], C_grid=(1,))
-    titles = [title("python", 1), title("java", 1)]
-    tags = [["python"], ["java"]]
-    other.fit(titles, tags, titles, tags).save(hub_fake.published / "classic")
+def test_a_dataset_with_the_old_fixed_vocabulary_is_refused_before_anything(bench, hub_fake, dataset):
+    publish_weak_classic(hub_fake, dataset)
+    path = bench.dataset_dir / "dataset.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["format_version"] = 2  # préparé avant l'ADR-0017
+    del manifest["min_tag_examples"], manifest["excluded_tags"]
+    path.write_bytes(json.dumps(manifest).encode("utf-8"))
 
-    with pytest.raises(SystemExit, match="mêmes tags"):
+    with pytest.raises(SystemExit, match="vocabulaire fixe"):
         bench.run()
 
-    assert not bench.candidate.exists()
-    assert not bench.history.exists()
+    assert hub_fake.downloads == [] and not bench.candidate.exists()
+
+
+# --- un modèle publié au vocabulaire différent (ADR-0017) ------------------------------------------
+
+
+def evaluate_among(artifact: Path, posts: pd.DataFrame, tags: list[str]) -> dict[str, float]:
+    """Les métriques d'un artefact quand seuls `tags` comptent, calculées ici."""
+    suggester = load_artifact(artifact)
+    rankings = suggester.suggest(posts["title"].tolist(), len(suggester.vocabulary))
+    kept = [
+        ([tag for tag in truth if tag in tags], [tag for tag, _ in ranking if tag in tags][:3])
+        for truth, ranking in zip(posts["tags"], rankings, strict=True)
+    ]
+    kept = [(truth, suggested) for truth, suggested in kept if truth]
+    return metrics.evaluate([truth for truth, _ in kept], [s for _, s in kept], tags, 3)
+
+
+def test_a_published_model_that_knows_fewer_tags_is_judged_on_the_same_posts_and_answers(
+    bench, hub_fake, dataset, capsys
+):
+    publish_classic_that_knows(hub_fake, ["python", "java"])
+
+    bench.run()
+
+    (line,) = bench.history_lines()
+    old = bench.work_dir / "published" / "classic"
+    # Mêmes posts, mêmes bonnes réponses (le vocabulaire du dataset) pour les deux modèles.
+    assert line["old"]["historical_test"] == pytest.approx(evaluate(old, dataset.test))
+    assert line["new"]["historical_test"] == pytest.approx(evaluate(bench.candidate, dataset.test))
+    assert line["old"]["historical_test"]["recall@3"] < line["new"]["historical_test"]["recall@3"]
+    assert line["vocabulary"] == {"old": 2, "new": 6, "min_tag_examples": 5, "lost": []}
+    assert line["decision"] == "accepted"
+    output = capsys.readouterr().out
+    assert "2 tags (publié) -> 6 tags (nouveau)" in output
+    assert "à titre informatif, sur les seuls 2 tags du modèle publié" in output
+
+
+def test_the_scores_on_the_tags_of_the_published_model_are_recorded_for_information(bench, hub_fake, dataset):
+    publish_classic_that_knows(hub_fake, ["python", "java"])
+
+    bench.run()
+
+    (line,) = bench.history_lines()
+    restricted = line["restricted_to_published_tags"]
+    old = bench.work_dir / "published" / "classic"
+    shared = [tag for tag in dataset.vocabulary if tag in ("python", "java")]
+    assert restricted["tags"] == 2
+    assert restricted["n_test"] == {"historical": 6, "recent": 4}  # les seuls posts python ou java
+    for side, artifact in (("old", old), ("new", bench.candidate)):
+        for name, posts in (("historical_test", dataset.test), ("recent_test", dataset.recent)):
+            assert restricted[side][name] == pytest.approx(evaluate_among(artifact, posts, shared))
+
+
+def test_the_tags_of_the_published_model_that_the_new_one_drops_are_listed(bench, hub_fake, dataset, capsys):
+    publish_classic_that_knows(hub_fake, ["python", "cobol"])
+
+    bench.run()
+
+    (line,) = bench.history_lines()
+    assert line["vocabulary"]["lost"] == ["cobol"]
+    assert line["restricted_to_published_tags"]["tags"] == 1
+    assert "absent(s) du nouveau : cobol" in capsys.readouterr().out
+
+
+def test_with_the_same_tags_there_is_no_restricted_score(bench, hub_fake, dataset, capsys):
+    publish_weak_classic(hub_fake, dataset)  # les mêmes six tags, dans un autre ordre
+
+    bench.run()
+
+    (line,) = bench.history_lines()
+    assert line["restricted_to_published_tags"] is None
+    assert "à titre informatif" not in capsys.readouterr().out
 
 
 def test_the_dataset_can_be_downloaded_from_the_hub_first(bench, hub_fake, dataset, monkeypatch):

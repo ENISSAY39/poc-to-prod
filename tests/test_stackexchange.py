@@ -330,18 +330,16 @@ def test_the_key_never_reaches_the_disk_the_logs_or_the_error_messages(tmp_path,
 
 # --- test récent figé ------------------------------------------------------------------------
 
-VOCABULARY = ["python", "java", "c#", "null"]  # dans les posts de la fausse API, `rust` est hors vocabulaire
 YEAR = 365 * 24 * 3600
 
 
 def freeze(tmp_path, api, **options):
-    options.setdefault("vocabulary", VOCABULARY)
     options.setdefault("recent_test_path", tmp_path / "recent_test.jsonl")
     options.setdefault("target", 0)  # seulement le test récent
     return run(tmp_path, api, **options)
 
 
-def test_the_recent_test_is_drawn_from_the_last_12_months_among_posts_of_the_vocabulary(tmp_path):
+def test_the_recent_test_is_drawn_from_the_last_12_months(tmp_path):
     api = FakeStackExchange()
 
     report = freeze(tmp_path, api, recent_size=50)
@@ -349,7 +347,6 @@ def test_the_recent_test_is_drawn_from_the_last_12_months_among_posts_of_the_voc
     recent = stackexchange.read_recent_test(tmp_path / "recent_test.jsonl")
     assert len(recent) == len({post["post_id"] for post in recent}) == 50
     assert set(recent[0]) == {"post_id", "date", "title", "tags"}
-    assert all(set(post["tags"]) & set(VOCABULARY) for post in recent)  # utilisable : un tag du vocabulaire
     dates = [datetime.fromisoformat(post["date"]) for post in recent]
     assert all(NOW.timestamp() - YEAR <= date.timestamp() <= NOW.timestamp() for date in dates)
     assert report.recent_test == 50
@@ -358,7 +355,7 @@ def test_the_recent_test_is_drawn_from_the_last_12_months_among_posts_of_the_voc
 def test_the_recent_test_requests_are_spread_over_the_last_12_months(tmp_path):
     api = FakeStackExchange()
 
-    # 20 requêtes : le double de 1 000 posts, car tous ne sont pas utilisables.
+    # 20 requêtes : le double de 1 000 posts, pour tirer au hasard parmi eux.
     freeze(tmp_path, api, recent_size=1000)
 
     assert len(api.calls) == 20
@@ -379,7 +376,6 @@ def test_the_recent_test_is_drawn_only_once(tmp_path):
         FakeStackExchange(tags=[["java"]]),
         target=300,
         recent_test_path=path,
-        vocabulary=VOCABULARY,
         recent_size=50,
     )
 
@@ -413,8 +409,8 @@ def test_the_recent_test_is_asked_first_and_waits_for_all_its_requests(tmp_path)
 def test_a_collection_with_years_asks_the_recent_test_before_the_years(tmp_path):
     api = FakeStackExchange()
 
-    run(tmp_path, api, target=300, recent_test_path=tmp_path / "recent_test.jsonl", vocabulary=VOCABULARY,
-        recent_size=50, max_requests=1)  # fmt: skip
+    run(tmp_path, api, target=300, recent_test_path=tmp_path / "recent_test.jsonl", recent_size=50,
+        max_requests=1)  # fmt: skip
 
     assert int(api.calls[0]["fromdate"]) >= NOW.timestamp() - YEAR
 
@@ -427,19 +423,57 @@ def test_posts_collected_for_the_recent_test_but_not_drawn_stay_in_the_cache(tmp
     assert len(cached) == 100 and drawn < cached
 
 
+def test_the_recent_test_is_drawn_whatever_the_tags_of_the_posts(tmp_path):
+    api = FakeStackExchange(tags=[["rust"], ["a-tag-nobody-knows"]])
+
+    freeze(tmp_path, api, recent_size=50)
+
+    recent = stackexchange.read_recent_test(tmp_path / "recent_test.jsonl")
+    assert len(recent) == 50
+    assert {tag for post in recent for tag in post["tags"]} == {"rust", "a-tag-nobody-knows"}
+
+
+def test_the_draw_has_no_tag_bias():
+    """Autant de chances pour un post au tag rare que pour un post au tag courant (ADR-0017)."""
+    pool = [{"post_id": i, "tags": ["python"] if i % 4 else ["rare"]} for i in range(400)]
+
+    drawn = stackexchange.draw_recent_test(pool, size=200)
+
+    assert [post["post_id"] for post in drawn] == sorted(post["post_id"] for post in drawn)
+    assert 35 <= sum(post["tags"] == ["rare"] for post in drawn) <= 65  # 100 sur 400, donc environ 50
+
+
+def test_a_recent_test_can_be_drawn_again_from_the_cache_without_any_request(tmp_path):
+    freeze(tmp_path, FakeStackExchange(), recent_size=50)
+    again = tmp_path / "other_recent_test.jsonl"
+    api = FakeStackExchange()
+
+    report = freeze(tmp_path, api, recent_size=50, recent_test_path=again, max_requests=0)
+
+    assert api.calls == []
+    assert report.stopped is None and report.recent_test_new
+    assert again.read_bytes() == (tmp_path / "recent_test.jsonl").read_bytes()  # même cache, même tirage
+
+
 def test_a_recent_pool_too_small_gives_a_smaller_recent_test(tmp_path):
-    api = FakeStackExchange(tags=[["python"], ["rust"], ["rust"], ["rust"]])  # 1 post sur 4 utilisable
+    pool = [{"post_id": i, "tags": ["a"]} for i in range(25)]
 
-    report = freeze(tmp_path, api, recent_size=50)
-
-    assert report.recent_test == 25  # tout ce qui est utilisable ; la commande le signale
+    assert len(stackexchange.draw_recent_test(pool, size=50)) == 25  # tout ; la commande le signale
 
 
-def test_a_recent_pool_without_any_usable_post_is_an_error(tmp_path):
-    api = FakeStackExchange(tags=[["rust"]])
+def test_recent_requests_that_give_no_post_are_an_error(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"items": [], "has_more": False, "quota_remaining": 100})
 
-    with pytest.raises(stackexchange.CollectError, match="vocabulaire"):
-        freeze(tmp_path, api, recent_size=50)
+    with pytest.raises(stackexchange.CollectError, match="test récent non tiré"):
+        stackexchange.collect(
+            tmp_path / "cache",
+            target=0,
+            recent_test_path=tmp_path / "recent_test.jsonl",
+            recent_size=50,
+            transport=httpx.MockTransport(handler),
+            now=NOW,
+        )
 
     assert not (tmp_path / "recent_test.jsonl").exists()
 
