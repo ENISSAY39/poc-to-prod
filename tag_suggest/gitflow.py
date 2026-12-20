@@ -96,7 +96,7 @@ def require_clean(files: Sequence[str | Path], base: str) -> Checkout:
         raise GitError(
             "des fichiers que la commande committe ont des modifications non committées :\n  "
             + "\n  ".join(modified)
-            + "\ncommittez-les (par exemple la ligne de refus d'un réentraînement précédent) ou annulez-les "
+            + "\ncommittez-les (par exemple ce qu'a laissé un réentraînement refusé) ou annulez-les "
             "(git restore), puis relancez : la commande ne committe que ses fichiers, sans les vôtres"
         )
     return Checkout(top=top, paths=tuple(paths))
