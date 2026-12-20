@@ -56,6 +56,7 @@ tag_suggest/              the single Python package (ADR-0006)
   acceptance.py           acceptance threshold of a new model: a pure decision (ADR-0016)
   memory.py               peak memory of the classic model in a fresh process (no extra dependency)
   history.py              append-only reading / writing of metrics-history.jsonl
+  history_report.py       docs/historique-modeles.md, the readable history, drawn from metrics-history.jsonl
   retrain.py              compare the retrained classic model with the published one: scores, decision, tables, history line
   release.py              publish the accepted model (Hub, pin, history) then commit, push and open the pull request
   model_card.py           the model card of the weights repo on the Hub, drawn from the history
@@ -94,6 +95,7 @@ lab1/
   eda.ipynb               exploratory data analysis
   task                    specification
 metrics-history.jsonl     history of the metrics of every retraining, accepted or refused (versioned; created by the first retraining)
+docs/historique-modeles.md  the same history as a readable page, in French (generated, do not edit)
 tests/                    pytest tests
 Dockerfile                single image: Nginx + FastAPI + Streamlit under supervisord (ADR-0010)
 docker/                   nginx.conf, supervisord.conf, entrypoint.sh, download_weights.py
@@ -251,7 +253,7 @@ uv run tag-suggest-retrain --download-dataset    # first fetch the pinned datase
 4. **Retrain**, from the `main` branch with a clean working tree: `uv run tag-suggest-retrain`. It needs your Hub token (`HF_TOKEN` or `hf auth login`, write access to the weights repo) and the GitHub CLI `gh`, signed in (`gh auth login`).
 5. **Review the pull request** the command opened (old against new table, the decision, the pinned revisions) and **merge it**. The merge to `main` runs the CI and then the Deploy workflow, which downloads the new pinned revision of the weights into the image and deploys it on Render. Nothing else is automatic before, and nothing else is needed after.
 
-**Rolling back**: revert the pull request on GitHub ("Revert" button, or `git revert -m 1 <merge commit>`). The previous revision is pinned again in `models.lock.json`, and the same CI and Deploy workflow redeploy it. The old weights stay on the Hub (every publication is a commit of the weights repo), so nothing has to be rebuilt; the history keeps the line of the retraining that was reverted.
+**Rolling back**: revert the pull request on GitHub ("Revert" button, or `git revert -m 1 <merge commit>`). The previous revision is pinned again in `models.lock.json`, and the same CI and Deploy workflow redeploy it. The old weights stay on the Hub (every publication is a commit of the weights repo), so nothing has to be rebuilt; the revert also removes the line of that retraining from `metrics-history.jsonl` and from `docs/historique-modeles.md`, since both are part of the pull request.
 
 The command:
 
@@ -259,9 +261,9 @@ The command:
 2. evaluates it on the two frozen test sets of the dataset, the **historical test** and the **recent test**, with the functions of `metrics.py` (precision@3, recall@3, micro and macro F1);
 3. trains the new model on the dataset (same `fit` as `tag-suggest-train`) and writes its artifact into `data/retrain/candidates/classic/` (never into `lab1/artifacts/`; this folder is laid out like an artifacts folder, so the publication sends it as it is);
 4. evaluates the new model on the same two tests and prints the old against new table with the decision;
-5. if the model is **accepted** (or `--force`): publishes it, then pins it, then writes the history, then opens the pull request (see "Publication and the pull request" below); if it is **refused**: publishes nothing and appends the refusal line to `metrics-history.jsonl`, to be committed whenever you want (no pull request).
+5. if the model is **accepted** (or `--force`): publishes it, then pins it, then writes the history, then opens the pull request (see "Publication and the pull request" below); if it is **refused**: publishes nothing and appends the refusal line to `metrics-history.jsonl` and regenerates `docs/historique-modeles.md`, both to be committed whenever you want (no pull request).
 
-**Before anything starts** the command checks, and stops with a message when something is wrong, so that nothing is trained for nothing: the Hub token, `gh`, that the files it commits (`models.lock.json` and `metrics-history.jsonl`) have **no uncommitted change** (it commits those two files only, and refuses to mix them with yours), and that you are on the branch the pull request targets (`--base`, `main` by default). Consequence: the refusal line of a previous run, left uncommitted in `metrics-history.jsonl`, must be committed (or discarded with `git restore`) before the next run. `--no-publish` skips all these checks, since it writes nothing.
+**Before anything starts** the command checks, and stops with a message when something is wrong, so that nothing is trained for nothing: the Hub token, `gh`, that the files it commits (`models.lock.json`, `metrics-history.jsonl` and `docs/historique-modeles.md`) have **no uncommitted change** (it commits those three files only, and refuses to mix them with yours), and that you are on the branch the pull request targets (`--base`, `main` by default). Consequence: what a refused run left uncommitted (the line in `metrics-history.jsonl` and the regenerated page) must be committed (or discarded) before the next run. `--no-publish` skips all these checks, since it writes nothing.
 
 #### Publication and the pull request
 
@@ -270,7 +272,8 @@ For an accepted model, in this order, each step leaving a consistent state if th
 1. **Publish** `classic/` and the model card (`README.md` of the weights repo) to the Hub in **one commit** (`hub.publish_models`). Only `classic/` is replaced (its stale files are removed); `bert/` and the rest of the repo are untouched, so the new revision always holds both models. If the Hub fails, nothing has changed: run the command again.
 2. **Pin** the revision obtained in `models.lock.json` (atomic write, only the weights fields). If that fails, the file is intact and the message gives the published revision.
 3. **Complete the history** with the line of this retraining (`published_revision` is the revision obtained). If that fails, the previous `models.lock.json` is restored byte for byte.
-4. **Git and GitHub**: create a new branch named after the date (`retrain/classic-AAAAMMJJ-HHMMSS`, from the current branch), commit **those two files only** (whatever else you have modified or staged stays as it is), push the branch (never `main`) and open the pull request with `gh pr create` (title, and a body in French with the old against new table, the decision and the revisions). The command leaves you on that branch. If the push or `gh` fails, the weights are published and pinned, and the message gives the branch and the exact commands to finish by hand.
+4. **Regenerate** `docs/historique-modeles.md` from the history. If that fails, the publication, the pin and the history line stay, and the message says how to regenerate the page and finish by hand.
+5. **Git and GitHub**: create a new branch named after the date (`retrain/classic-AAAAMMJJ-HHMMSS`, from the current branch), commit **those three files only** (whatever else you have modified or staged stays as it is), push the branch (never `main`) and open the pull request with `gh pr create` (title, and a body in French with the old against new table, the decision and the revisions). The command leaves you on that branch. If the push or `gh` fails, the weights are published and pinned, and the message gives the branch and the exact commands to finish by hand.
 
 The **model card** shown on the Hub is generated from `metrics-history.jsonl` (the metrics of the model on the historical and the recent test, the date and the revision of its data, and the table of all the retrainings, refusals included). It is written in full at every publication: do not edit it on the Hub.
 
@@ -281,6 +284,8 @@ The **model card** shown on the Hub is generated from `metrics-history.jsonl` (t
 **Memory**: a fresh Python process loads the new artifact with the common loader and makes the model suggest tags for 1,000 titles of the dataset, then reads its own peak resident memory (`/proc/self/status` on Linux, `GetProcessMemoryInfo` on Windows, no extra dependency). A fresh process, not the retraining one, which has already loaded pandas and the model being trained. Measure any artifact by hand with `uv run python -m tag_suggest.memory lab1/artifacts/classic < titles.json` (a JSON list of titles). On the published classic model (50 tags), the peak is about 192 MB on Windows; a model with about 1 800 tags takes about 248 MB. The service limit is 512 MB (ADR-0014): to confront the number with the container, build the image and run `docker run -m 512m ...` then `docker stats` (with about 1,800 tags in a 512 MB container, ADR-0017 measured 293 MiB for the whole container at rest and 371 MiB with the interface open during a batch of 1,000 titles). A measure that fails refuses the model; it never lets it through.
 
 **History** (`metrics-history.jsonl`, at the repository root, versioned): JSON Lines, one line per model and per retraining, accepted or refused (`model` is always `classic` for now): date, Git commit, data (`revision` = fingerprint of the dataset, `hub_revision` = pinned Hub commit or `null`, `newest_post` = day of the most recent dated post, the date of the data), `baseline_revision` (the published weights compared with), the four metrics of the old and the new model on each test, peak memory, `decision` (`accepted` / `refused`), `reason`, `forced` (`true` when a refused model was published with `--force`) and `published_revision` (the Hub revision obtained, `null` when nothing was published). The file is only appended to: the past lines keep their exact bytes, with `\n` line endings on every platform. The line of an accepted model is committed by the command, in its pull request; a line of refusal stays in the local file, commit it when you want. A `--no-publish` trial writes no line.
+
+**Readable history** ([`docs/historique-modeles.md`](docs/historique-modeles.md), in French): one section per retraining, newest first, with the decision and its reason, the vocabulary size, the micro-F1 of the old and the new model on each test, the peak memory and the published revision. It is generated from `metrics-history.jsonl`, which stays the source of truth: the command rewrites it each time it adds a line. Do not edit it by hand; `uv run python -m tag_suggest.history_report` regenerates it.
 
 **`metrics.json`** of the new artifact keeps its current keys (they are the historical test, as before) and adds the recent test in a separate object, `recent_test` (the four metrics and `n_test`). `GET /api/models` serves the file as it is and the interface table only reads the four top-level metrics: neither changes.
 

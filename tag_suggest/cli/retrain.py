@@ -17,16 +17,17 @@ le nouveau vocabulaire), et, à titre informatif, sur les seuls tags du modèle 
 avec l'ancien vocabulaire fixe est refusé. Puis :
 
 - modèle accepté (ou `--force`) : publie les poids et la fiche du modèle sur le Hub (token requis), épingle
-  la révision dans `models.lock.json`, complète l'historique des métriques, committe ces deux fichiers
-  seuls sur une nouvelle branche datée, la pousse et ouvre une PR avec `gh`. Le merge déploie ;
-- modèle refusé : rien n'est publié ; la ligne de refus reste dans l'historique local, à committer quand
-  vous voulez ;
+  la révision dans `models.lock.json`, complète l'historique des métriques, regénère
+  `docs/historique-modeles.md`, committe ces trois fichiers seuls sur une nouvelle branche datée, la
+  pousse et ouvre une PR avec `gh`. Le merge déploie ;
+- modèle refusé : rien n'est publié ; la ligne de refus reste dans l'historique local, avec
+  `docs/historique-modeles.md` regénéré, à committer quand vous voulez ;
 - `--no-publish` : un essai, qui entraîne et compare seulement (rien n'est publié, écrit, committé ni
   proposé : ni token, ni `gh`, ni dépôt propre n'y sont nécessaires).
 
-La commande refuse de démarrer, avant tout entraînement, si `models.lock.json` ou l'historique ont des
-modifications non committées, si vous n'êtes pas sur la branche visée par la PR (`--base`, défaut main),
-ou s'il manque le token du Hub ou `gh`.
+La commande refuse de démarrer, avant tout entraînement, si `models.lock.json`, l'historique ou
+`docs/historique-modeles.md` ont des modifications non committées, si vous n'êtes pas sur la branche
+visée par la PR (`--base`, défaut main), ou s'il manque le token du Hub ou `gh`.
 
 Le dataset est un dossier local (défaut : data/dataset/, fait par `tag-suggest-prepare`) ; avec
 `--download-dataset`, il est d'abord téléchargé du Hub à la révision épinglée (token requis). Le modèle
@@ -49,6 +50,7 @@ from tag_suggest import (
     dataset_hub,
     gitflow,
     history,
+    history_report,
     hub,
     prepare,
     pullrequest,
@@ -200,10 +202,12 @@ def _run(args: argparse.Namespace) -> None:
 
     if not (outcome.decision.accepted or outcome.forced):
         history.append_records(args.history, [record_of(outcome)])
+        report = history_report.write(args.history)
         print(
             f"\nRefusé : rien n'a été publié, {args.pin_file.name} n'a pas bougé. La ligne de refus est dans "
-            f"{args.history} : committez-la quand vous voulez (la commande ne démarre pas tant que ce "
-            "fichier a des modifications non committées). --force publierait ce modèle malgré le refus."
+            f"{args.history} et {report} est à jour : committez les deux quand vous voulez (la commande ne "
+            "démarre pas tant qu'ils ont des modifications non committées). --force publierait ce modèle "
+            "malgré le refus."
         )
         return
 
@@ -222,7 +226,8 @@ def _run(args: argparse.Namespace) -> None:
 def _preflight(args: argparse.Namespace) -> gitflow.Checkout:
     """Ce qu'une publication demande, vérifié avant d'entraîner : token, `gh`, dépôt Git propre."""
     hub.require_token()
-    checkout = gitflow.require_clean([args.pin_file, args.history], args.base)
+    files = [args.pin_file, args.history, history_report.report_path(args.history)]
+    checkout = gitflow.require_clean(files, args.base)
     pullrequest.require_gh(checkout.top)
     return checkout
 

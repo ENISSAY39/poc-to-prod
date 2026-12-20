@@ -8,10 +8,11 @@ Les étapes, dans l'ordre, et ce qu'un échec laisse derrière lui :
    intact, la révision publiée reste sans effet (rien ne l'épingle) ; le message la donne.
 3. **Compléter l'historique** (`published_revision` = la révision obtenue). Échec : l'ancien épinglage est
    remis, pour ne jamais avoir d'épinglage sans sa ligne d'historique.
-4. **Git** : une nouvelle branche datée, un commit des deux fichiers seuls, un push de cette branche,
-   puis la PR. Échec : l'épinglage et l'historique sont à jour (la publication a eu lieu), le message dit
-   où en est Git et la commande à lancer pour finir à la main. Rien n'est jamais poussé sur la branche
-   de base.
+4. **Regénérer** `docs/historique-modeles.md` d'après l'historique. Échec : l'épinglage et l'historique
+   sont à jour, le message dit comment le regénérer et finir à la main.
+5. **Git** : une nouvelle branche datée, un commit des trois fichiers seuls, un push de cette branche,
+   puis la PR. Échec : les fichiers sont à jour (la publication a eu lieu), le message dit où en est Git
+   et la commande à lancer pour finir à la main. Rien n'est jamais poussé sur la branche de base.
 
 Le merge de la PR déploie, comme pour tout changement de `models.lock.json` ; son revert revient à
 l'ancienne révision.
@@ -26,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from tag_suggest import gitflow, history, hub, model_card, pullrequest, retrain
+from tag_suggest import gitflow, history, history_report, hub, model_card, pullrequest, retrain
 
 RecordOf = Callable[[retrain.ModelOutcome], dict[str, Any]]
 
@@ -38,7 +39,7 @@ def publish(
     pin_file: Path,
     history_file: Path,
 ) -> retrain.ModelOutcome:
-    """Publie le modèle de `outcome`, épingle sa révision et complète l'historique (étapes 1 à 3).
+    """Publie le modèle de `outcome`, épingle sa révision, complète l'historique et le rapport (1 à 4).
 
     `record_of(outcome)` est la ligne d'historique d'un résultat ; la fiche en est tirée avant la
     publication (sans la révision, qu'on ne connaît pas encore), la ligne écrite ensuite la contient.
@@ -75,6 +76,17 @@ def publish(
             f"les poids sont publiés sur le Hub (révision {revision}) mais l'historique n'a pas pu être "
             f"complété : {error}\n{pin_file.name} a retrouvé son ancienne révision, rien d'autre n'a "
             "changé : relancez la commande, ou épinglez cette révision à la main."
+        ) from error
+    try:
+        history_report.write(history_file)
+    except OSError as error:
+        report = history_report.REPORT_PATH.as_posix()
+        raise retrain.RetrainError(
+            f"les poids sont publiés sur le Hub (révision {revision}), épinglés dans {pin_file.name} et "
+            f"notés dans {history_file.name}, mais {report} n'a pas pu être écrit : {error}\n"
+            "Ne relancez pas le réentraînement. Pour finir à la main : `uv run python -m "
+            f"tag_suggest.history_report`, puis committez {pin_file.name}, {history_file.name} et {report} "
+            "sur une nouvelle branche, poussez-la et ouvrez la PR (`gh pr create`)."
         ) from error
     return published
 
@@ -117,6 +129,7 @@ def pull_request_body(outcome: retrain.ModelOutcome, record: dict[str, Any], rep
         f"`{outcome.published_revision}` (repo `{repo_id}`). Le BERT publié est inchangé dans cette "
         "révision.",
         "- `metrics-history.jsonl` : une ligne ajoutée.",
+        f"- `{history_report.REPORT_PATH.as_posix()}` : regénéré d'après l'historique.",
         f"- Données : `{data['revision']}` (posts les plus récents du "
         f"{data.get('newest_post') or 'non daté'}), test historique de {record['n_test']['historical']} "
         f"posts, test récent de {record['n_test']['recent']}.",
@@ -152,7 +165,7 @@ def propose(
     repo_id: str,
     now: datetime,
 ) -> tuple[str, str]:
-    """Commit, push et PR (étape 4) ; renvoie la branche et l'adresse de la PR."""
+    """Commit, push et PR (étape 5) ; renvoie la branche et l'adresse de la PR."""
     branch = f"retrain/{outcome.model}-{now:%Y%m%d-%H%M%S}"
     done = (
         f"les poids sont publiés sur le Hub (révision {outcome.published_revision}), épinglés dans "
