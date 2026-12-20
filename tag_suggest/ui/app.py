@@ -28,6 +28,8 @@ from tag_suggest.ui.results import merge_batch_results, metrics_caption, metrics
 MODEL_LABELS = {"classic": "Classique (TF-IDF + régression logistique)", "bert": "BERT (fine-tuné)"}
 SAMPLE_PATH = Path(__file__).parent / "sample_titles.csv"
 MODE_KEY = "developer_mode"
+# L'application ne sert pas les fichiers du repo (et l'image n'a pas `docs/`) : lien vers GitHub.
+HISTORY_URL = "https://github.com/ENISSAY39/poc-to-prod/blob/main/docs/historique-modeles.md"
 
 
 @st.cache_resource
@@ -100,6 +102,7 @@ def show_test_metrics() -> None:
         table.index = [MODEL_LABELS.get(name, name) for name in table.index]
         st.dataframe(table.style.format("{:.3f}"), width="stretch")
         st.caption(metrics_caption(models, MODEL_LABELS))
+        st.caption(f"[Historique des réentraînements]({HISTORY_URL})")
 
 
 def user_page(served: list[str]) -> None:
