@@ -1,6 +1,7 @@
 """Collecte des posts de l'API Stack Exchange et fige le test récent (ADR-0016).
 
-    STACKEXCHANGE_KEY=... tag-suggest-collect [--target N] [--recent-size N] [--max-requests N]
+    STACKEXCHANGE_KEY=... tag-suggest-collect [--incremental [--stable-days N]] [--target N]
+                                              [--recent-size N] [--max-requests N]
                                               [--cache-dir D] [--recent-test F]
 
 La clé API gratuite (stackapps.com) se lit dans la variable d'environnement `STACKEXCHANGE_KEY`, jamais
@@ -16,9 +17,18 @@ ADR-0017) est tiré une seule fois, dans `data/recent_test_all_tags.jsonl` : s'i
 touche pas. S'il manque alors que la collecte est faite, `--max-requests 0` le tire du cache sans aucune
 requête à l'API.
 
+Sans `--incremental`, la collecte reste figée à l'instant de départ noté dans `state.json` : une relance
+ne ramène aucune question plus récente. Avec `--incremental`, une fois les requêtes par année faites
+(si elles le sont, rien n'est refait), la commande ramène les questions posées depuis cet instant jusqu'à
+maintenant moins `--stable-days` jours (7 par défaut : le temps que les tags se stabilisent), page après
+page. Un repère « collecté jusqu'à » (`collected_until`, dans `state.json`) n'avance que lorsqu'une page
+est enregistrée : une relance reprend là où la précédente s'est arrêtée. Les posts ajoutés (requêtes de
+clé `i:...`) sont lus tels quels par `tag-suggest-prepare`.
+
 La commande ne pose jamais de question : elle peut tourner sans surveillance. Codes de sortie :
 
-    0  collecte complète : toutes les requêtes du plan sont faites (et le test récent est figé)
+    0  collecte complète : toutes les requêtes du plan sont faites (et le test récent est figé), et avec
+       --incremental, le repère a atteint maintenant moins --stable-days jours
     1  erreur qui demande une intervention : clé refusée, réponse inattendue, cache abîmé, fichier absent
     2  mauvais arguments (argparse)
     3  incomplète, à reprendre en relançant la même commande : quota épuisé, panne réseau ou API
@@ -32,7 +42,7 @@ import os
 import sys
 import time
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
 
@@ -78,9 +88,24 @@ def main(
     parser.add_argument(
         "--max-requests", type=int, help="s'arrête après ce nombre de requêtes (la suite reprend ensuite)"
     )
+    parser.add_argument(
+        "--incremental",
+        action="store_true",
+        help="collecte aussi les questions posées depuis l'instant de départ, jusqu'à maintenant moins "
+        "--stable-days jours (sans cette option, la collecte reste figée à son instant de départ)",
+    )
+    parser.add_argument(
+        "--stable-days",
+        type=int,
+        default=stackexchange.STABLE_DAYS,
+        help="avec --incremental : âge minimal d'une question, en jours, pour que ses tags soient stabilisés "
+        "(défaut : %(default)s)",
+    )
     parser.add_argument("--cache-dir", type=Path, default=STACKEXCHANGE_DIR, help="défaut : %(default)s")
     parser.add_argument("--recent-test", type=Path, default=RECENT_TEST_FILE, help="défaut : %(default)s")
     args = parser.parse_args(argv)
+    if args.stable_days < 0:
+        parser.error("--stable-days ne peut pas être négatif")
 
     key = os.environ.get(KEY_VARIABLE, "").strip() or None
     if key:
@@ -99,6 +124,8 @@ def main(
             recent_test_path=recent_test_path,
             recent_size=args.recent_size,
             max_requests=args.max_requests,
+            incremental=args.incremental,
+            stable_days=args.stable_days,
             transport=transport,
             now=now,
             sleep=sleep,
@@ -116,6 +143,9 @@ def main(
         f"{report.requests} requêtes faites, {report.requests_left} restantes, "
         f"{report.posts} posts dans {args.cache_dir}"
     )
+    if args.incremental:
+        moment = report.collected_until.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        print(f"Collecte incrémentale : questions collectées jusqu'au {moment}")
     if report.quota_remaining is not None:
         print(f"Quota restant annoncé par l'API : {report.quota_remaining}")
     if report.recent_test_new:

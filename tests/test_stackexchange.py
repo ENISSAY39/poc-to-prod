@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -497,3 +497,352 @@ def test_a_cache_damaged_in_the_middle_is_an_error_not_a_silent_loss(tmp_path):
         run(tmp_path, FakeStackExchange(), target=600)
     with pytest.raises(stackexchange.CollectError, match="pages.jsonl"):
         stackexchange.read_posts(tmp_path / "cache")
+
+
+# --- collecte incrémentale : les questions posées après l'instant de départ ----------------------
+#
+# Le premier passage fige l'instant de départ (`anchor`) : les requêtes par année et le test récent
+# s'arrêtent là. Avec `incremental=True`, la collecte avance ensuite un repère « collecté jusqu'à »
+# (`collected_until` de `state.json`) jusqu'à maintenant moins `stable_days` jours (tags stabilisés).
+
+LATER = NOW + timedelta(days=8)  # moins 7 jours : le jour qui suit l'instant de départ est à collecter
+HORIZON = NOW + timedelta(days=1)
+MINUTE = timedelta(minutes=1)
+FULL_PAGE = 99  # la fausse API rend une question par minute : une page de 100 avance de 99 minutes
+PAGES_FOR_A_DAY = 15  # 14 pages pleines, puis une page courte qui atteint la fin
+
+
+def epoch(moment):
+    return int(moment.timestamp())
+
+
+def iso(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def state_of(tmp_path):
+    return json.loads((tmp_path / "cache" / "state.json").read_text(encoding="utf-8"))
+
+
+def marker_of(tmp_path):
+    return datetime.fromisoformat(state_of(tmp_path)["collected_until"])
+
+
+def years_done(tmp_path):
+    """Un premier passage sans incrémental, tel que l'a fait la collecte jusqu'ici."""
+    return run(tmp_path, FakeStackExchange(), target=300)
+
+
+def incremental(tmp_path, api, **options):
+    options.setdefault("now", LATER)
+    options.setdefault("target", 300)
+    return run(tmp_path, api, incremental=True, **options)
+
+
+def test_the_marker_starts_at_the_starting_moment_of_the_collection(tmp_path):
+    years_done(tmp_path)
+
+    assert datetime.fromisoformat(state_of(tmp_path)["anchor"]) == NOW
+    assert marker_of(tmp_path) == NOW
+
+
+def test_an_incremental_run_collects_every_question_from_the_starting_moment_to_seven_days_ago(tmp_path):
+    years_done(tmp_path)
+    api = FakeStackExchange()
+
+    report = incremental(tmp_path, api)
+
+    assert len(api.calls) == report.requests == PAGES_FOR_A_DAY
+    assert (api.calls[0]["fromdate"], api.calls[0]["todate"]) == (str(epoch(NOW)), str(epoch(HORIZON)))
+    assert {call["todate"] for call in api.calls} == {str(epoch(HORIZON))}  # la fin ne bouge pas
+    posts = stackexchange.read_posts(tmp_path / "cache", "i:")
+    minutes = {iso(NOW + k * MINUTE) for k in range(24 * 60 + 1)}
+    assert {post["date"] for post in posts} == minutes  # aucun trou entre deux pages
+    assert (report.stopped, report.requests_left) == (None, 0)
+    assert report.collected_until == marker_of(tmp_path) == HORIZON
+
+
+def test_the_number_of_days_to_wait_for_the_tags_to_settle_is_an_option(tmp_path):
+    years_done(tmp_path)
+    api = FakeStackExchange()
+
+    incremental(tmp_path, api, now=NOW + timedelta(days=3), stable_days=2)
+
+    assert api.calls[0]["todate"] == str(epoch(NOW + timedelta(days=1)))
+
+
+def test_nothing_is_collected_before_the_marker_is_seven_days_behind_now(tmp_path):
+    years_done(tmp_path)
+    api = FakeStackExchange()
+
+    report = incremental(tmp_path, api, now=NOW + timedelta(days=6))
+
+    assert api.calls == [] and report.requests == 0 and report.stopped is None
+    assert marker_of(tmp_path) == NOW  # le repère ne recule ni n'avance
+
+
+def test_without_the_incremental_mode_the_collection_stays_frozen_at_its_starting_moment(tmp_path):
+    years_done(tmp_path)
+    api = FakeStackExchange()
+
+    report = run(tmp_path, api, target=300, now=LATER)
+
+    assert api.calls == [] and report.requests == 0
+    assert marker_of(tmp_path) == NOW
+
+
+def test_the_first_run_of_an_incremental_collection_does_the_years_and_has_nothing_newer(tmp_path):
+    api = FakeStackExchange()
+
+    report = incremental(tmp_path, api, now=NOW)
+
+    assert len(api.calls) == 3 and all(year_of(call) in (2010, 2011, 2012) for call in api.calls)
+    assert report.stopped is None and marker_of(tmp_path) == NOW
+
+
+def test_an_incremental_run_that_is_complete_does_nothing_when_run_again(tmp_path):
+    years_done(tmp_path)
+    incremental(tmp_path, FakeStackExchange())
+
+    again = FakeStackExchange()
+    report = incremental(tmp_path, again)
+
+    assert again.calls == [] and report.requests == 0 and report.stopped is None
+    assert marker_of(tmp_path) == HORIZON
+
+
+def test_the_next_run_goes_on_from_the_marker(tmp_path):
+    years_done(tmp_path)
+    incremental(tmp_path, FakeStackExchange())
+    api = FakeStackExchange()
+
+    incremental(tmp_path, api, now=LATER + timedelta(days=1))  # un jour de plus à collecter
+
+    assert api.calls[0]["fromdate"] == str(epoch(HORIZON))
+    assert marker_of(tmp_path) == HORIZON + timedelta(days=1)
+
+
+def test_the_incremental_requests_have_a_key_of_their_own(tmp_path):
+    years_done(tmp_path)
+    incremental(tmp_path, FakeStackExchange())
+
+    lines = (tmp_path / "cache" / "pages.jsonl").read_text().splitlines()
+    keys = [json.loads(line)["request"] for line in lines]
+
+    assert [key for key in keys if not key.startswith("i:")] == [f"y{year}:0" for year in (2010, 2011, 2012)]
+    assert len(keys) == 3 + PAGES_FOR_A_DAY
+    assert all(re.fullmatch(r"i:\d+", key) for key in keys[3:]) and len(set(keys)) == len(keys)
+    assert keys[3] == f"i:{epoch(NOW)}"
+
+
+def test_the_marker_of_a_state_written_before_the_incremental_mode_is_its_starting_moment(tmp_path):
+    years_done(tmp_path)
+    state = tmp_path / "cache" / "state.json"
+    state.write_text(json.dumps({"anchor": NOW.isoformat(), "backoff_until": None}) + "\n", encoding="utf-8")
+    api = FakeStackExchange()
+
+    incremental(tmp_path, api)
+
+    assert api.calls[0]["fromdate"] == str(epoch(NOW))  # rien de l'ancien état n'est refait
+    assert marker_of(tmp_path) == HORIZON
+    assert datetime.fromisoformat(state_of(tmp_path)["anchor"]) == NOW
+
+
+def test_an_old_marker_does_not_redo_the_years_that_are_done(tmp_path):
+    years_done(tmp_path)
+    api = FakeStackExchange()
+
+    incremental(tmp_path, api)
+
+    assert all(int(call["fromdate"]) >= epoch(NOW) for call in api.calls)  # aucune requête d'année
+    assert len(stackexchange.read_posts(tmp_path / "cache")) == 300 + len(
+        stackexchange.read_posts(tmp_path / "cache", "i:")
+    )  # les deux collectes se lisent ensemble
+
+
+def test_the_years_still_to_do_come_before_the_incremental_requests(tmp_path):
+    run(tmp_path, FakeStackExchange(), target=600, max_requests=2)
+    api = FakeStackExchange()
+
+    report = incremental(tmp_path, api, target=600, max_requests=4)  # il reste 4 requêtes par année
+
+    assert len(api.calls) == 4 and all(year_of(call) <= 2012 for call in api.calls)
+    assert report.stopped == "max_requests"  # l'incrémental reste à faire : la collecte n'est pas complète
+    assert marker_of(tmp_path) == NOW and not stackexchange.read_posts(tmp_path / "cache", "i:")
+    api = FakeStackExchange()
+
+    final = incremental(tmp_path, api, target=600)
+
+    assert len(api.calls) == PAGES_FOR_A_DAY and final.stopped is None
+
+
+def test_a_maximum_number_of_requests_stops_an_incremental_run_and_moves_the_marker_by_the_saved_pages(
+    tmp_path,
+):
+    years_done(tmp_path)
+    api = FakeStackExchange()
+
+    report = incremental(tmp_path, api, max_requests=3)
+
+    assert (report.requests, report.stopped) == (3, "max_requests")
+    assert marker_of(tmp_path) == NOW + 3 * FULL_PAGE * MINUTE
+    resumed = FakeStackExchange()
+
+    final = incremental(tmp_path, resumed)
+
+    assert resumed.calls[0]["fromdate"] == str(epoch(NOW + 3 * FULL_PAGE * MINUTE))
+    assert len(api.calls) + len(resumed.calls) == PAGES_FOR_A_DAY
+    assert final.stopped is None and marker_of(tmp_path) == HORIZON
+    minutes = {iso(NOW + k * MINUTE) for k in range(24 * 60 + 1)}
+    assert {p["date"] for p in stackexchange.read_posts(tmp_path / "cache", "i:")} == minutes
+
+
+def test_a_used_up_quota_stops_an_incremental_run_and_it_resumes_later(tmp_path):
+    years_done(tmp_path)
+    api = FakeStackExchange(daily_quota=2)
+
+    report = incremental(tmp_path, api)
+
+    assert (report.stopped, report.requests, report.quota_remaining) == ("quota", 2, 0)
+    assert len(api.calls) == 2 and marker_of(tmp_path) == NOW + 2 * FULL_PAGE * MINUTE
+    tomorrow = FakeStackExchange()
+    final = incremental(tmp_path, tomorrow)
+    assert (len(tomorrow.calls), final.stopped) == (PAGES_FOR_A_DAY - 2, None)
+
+
+def test_a_network_failure_keeps_the_pages_saved_and_the_marker_only_moves_past_them(tmp_path):
+    years_done(tmp_path)
+    broken = FakeStackExchange(fail_on={3})
+
+    with pytest.raises(stackexchange.CollectError, match="injoignable") as error:
+        incremental(tmp_path, broken)
+
+    assert error.value.resumable
+    assert marker_of(tmp_path) == NOW + 2 * FULL_PAGE * MINUTE
+    resumed = FakeStackExchange()
+    incremental(tmp_path, resumed)
+    assert len(resumed.calls) == PAGES_FOR_A_DAY - 2
+    assert resumed.calls[0]["fromdate"] == str(epoch(NOW + 2 * FULL_PAGE * MINUTE))
+
+
+def test_a_refused_request_does_not_move_the_marker(tmp_path):
+    years_done(tmp_path)
+
+    with pytest.raises(stackexchange.CollectError, match="bad_parameter") as error:
+        incremental(tmp_path, FakeStackExchange(refuse=(400, 400, "bad_parameter", "no")))
+
+    assert not error.value.resumable
+    assert marker_of(tmp_path) == NOW and not stackexchange.read_posts(tmp_path / "cache", "i:")
+
+
+def test_a_page_saved_before_the_marker_was_written_is_not_asked_again(tmp_path):
+    """L'arrêt entre l'écriture d'une page et celle de `state.json` ne fait pas refaire la page."""
+    years_done(tmp_path)
+    incremental(tmp_path, FakeStackExchange(), max_requests=2)
+    state = tmp_path / "cache" / "state.json"
+    behind = {**state_of(tmp_path), "collected_until": NOW.isoformat()}
+    state.write_text(json.dumps(behind) + "\n", encoding="utf-8")
+    api = FakeStackExchange()
+
+    incremental(tmp_path, api)
+
+    assert api.calls[0]["fromdate"] == str(epoch(NOW + 2 * FULL_PAGE * MINUTE))
+    assert len(api.calls) == PAGES_FOR_A_DAY - 2
+    assert marker_of(tmp_path) == HORIZON
+
+
+def test_the_backoff_of_the_api_is_waited_between_incremental_requests_too(tmp_path):
+    years_done(tmp_path)
+    sleeps = []
+
+    incremental(tmp_path, FakeStackExchange(backoffs={2: 7}), sleep=sleeps.append, clock=lambda: 1000.0)
+
+    assert sleeps == [7]
+
+
+def test_an_incremental_run_waits_for_the_backoff_a_previous_run_left(tmp_path):
+    years_done(tmp_path)
+    incremental(tmp_path, FakeStackExchange(backoffs={2: 10}), max_requests=2, clock=lambda: 1000.0)
+    sleeps = []
+
+    incremental(tmp_path, FakeStackExchange(), sleep=sleeps.append, clock=lambda: 1004.0)
+
+    assert sleeps == [6.0]
+
+
+def test_the_key_never_reaches_the_disk_during_an_incremental_run(tmp_path, caplog):
+    secret = "S3CR3T-KEY-0123"
+    caplog.set_level("INFO", logger="httpx")
+    years_done(tmp_path)
+    api = FakeStackExchange()
+
+    incremental(tmp_path, api, key=secret, max_requests=4)
+
+    assert {call["key"] for call in api.calls} == {secret}
+    assert secret not in caplog.text
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert secret.encode() not in path.read_bytes()
+    broken = FakeStackExchange(daily_quota=0, echo_key_in_errors=True)
+    with pytest.raises(stackexchange.CollectError) as error:
+        incremental(tmp_path, broken, key=secret)
+    assert secret not in str(error.value)
+
+
+def test_a_page_with_no_question_moves_the_marker_to_the_end(tmp_path):
+    years_done(tmp_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"items": [], "has_more": False, "quota_remaining": 50})
+
+    stackexchange.collect(
+        tmp_path / "cache",
+        target=300,
+        incremental=True,
+        transport=httpx.MockTransport(handler),
+        now=LATER,
+    )
+
+    assert marker_of(tmp_path) == HORIZON
+
+
+def test_pages_that_all_end_in_the_same_second_still_move_the_marker_forward(tmp_path):
+    years_done(tmp_path)
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(int(request.url.params["fromdate"]))
+        created = int(request.url.params["fromdate"])  # 100 questions dans la même seconde
+        items = [{"question_id": created * 1000 + i, "creation_date": created, "title": "T", "tags": ["a"]}
+                 for i in range(100)]  # fmt: skip
+        return httpx.Response(200, json={"items": items, "has_more": True, "quota_remaining": 50})
+
+    stackexchange.collect(
+        tmp_path / "cache",
+        target=300,
+        incremental=True,
+        max_requests=3,
+        transport=httpx.MockTransport(handler),
+        now=LATER,
+    )
+
+    assert seen == sorted(set(seen)) and len(seen) == 3  # le repère avance d'au moins une seconde
+
+
+def test_the_marker_and_the_starting_moment_are_readable_from_the_cache(tmp_path):
+    assert stackexchange.read_anchor(tmp_path / "nothing") is None
+    years_done(tmp_path)
+
+    assert stackexchange.read_anchor(tmp_path / "cache") == iso(NOW)
+    assert stackexchange.read_marker(tmp_path / "cache" / "state.json") == NOW
+
+
+def test_posts_of_the_incremental_requests_are_found_by_their_key_prefix(tmp_path):
+    years_done(tmp_path)
+    incremental(tmp_path, FakeStackExchange(), max_requests=2)
+
+    new = stackexchange.read_posts(tmp_path / "cache", "i:")
+    everything = stackexchange.read_posts(tmp_path / "cache")
+
+    assert len(new) == 200
+    assert {post["post_id"] for post in new} < {post["post_id"] for post in everything}

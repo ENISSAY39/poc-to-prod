@@ -758,3 +758,163 @@ def test_a_damaged_api_cache_is_a_preparation_error(tmp_path):
 
     with pytest.raises(prepare.PrepareError, match="pages.jsonl"):
         prepare.read_api_posts(cache)
+
+
+# --- les nouveaux posts : 20 % réservés pour renouveler un jour le test récent ---------------------
+
+ANCHOR = "2026-06-01T00:00:00Z"  # l'instant de départ de la collecte, donc la fin du test récent figé
+AFTER = "2026-06-15T10:00:00Z"  # un post collecté depuis
+
+
+def api_rows(first_id, count, date, tags=("python",)):
+    rows = [(first_id + i, f"api question number {first_id + i}", list(tags), "api") for i in range(count)]
+    posts = make_posts(rows)
+    posts["date"] = date
+    return posts
+
+
+def with_reserve(posts, **options):
+    options.setdefault("reserve_after", ANCHOR)
+    return prepare_posts(posts, [], **options)
+
+
+def reserved_ids(dataset):
+    return set(dataset.reserved["post_ids"])
+
+
+def test_about_a_fifth_of_the_new_posts_are_kept_out_of_training_and_validation():
+    old = numbered_posts(50, first_id=1)
+    new = api_rows(10_000, 1000, AFTER)
+
+    dataset = with_reserve(pd.concat([old, new], ignore_index=True))
+
+    reserved = reserved_ids(dataset)
+    assert 150 <= len(reserved) <= 250  # 20 % de 1 000, au hasard du hachage
+    assert reserved <= set(range(10_000, 11_000))
+    assert dataset.reserved["count"] == len(reserved)
+    assert dataset.reserved["fraction"] == prepare.DEFAULT_RESERVE_FRACTION == 0.2
+    assert dataset.reserved["after"] == ANCHOR
+    kept = set(ids(dataset.train)) | set(ids(dataset.val))
+    assert not reserved & kept
+    assert kept == set(range(1, 51)) | (set(range(10_000, 11_000)) - reserved)
+    for part in (dataset.test, dataset.recent):
+        assert not reserved & set(ids(part))
+
+
+def test_the_reserved_posts_are_the_same_whatever_the_order_the_seed_or_the_other_posts():
+    new = api_rows(10_000, 400, AFTER)
+    more = api_rows(20_000, 400, AFTER)
+
+    first = with_reserve(new, seed=1)
+    shuffled = with_reserve(new.sample(frac=1, random_state=3), seed=2)
+    grown = with_reserve(pd.concat([new, more], ignore_index=True))
+
+    assert reserved_ids(first) == reserved_ids(shuffled)
+    assert reserved_ids(first) <= reserved_ids(grown)  # un post réservé le reste quand d'autres arrivent
+    assert reserved_ids(grown) - reserved_ids(first) <= set(range(20_000, 20_400))
+
+
+def test_only_posts_collected_after_the_starting_moment_are_reserved():
+    lab1 = numbered_posts(200, first_id=1)
+    before = api_rows(1_000, 200, "2026-05-31T23:59:59Z")
+    at_the_anchor = api_rows(2_000, 200, ANCHOR)  # le test récent s'arrête à cet instant, inclus
+    teacher = make_posts([(-i, f"teacher question {i}", ["python"], "teacher") for i in range(1, 201)])
+    new = api_rows(10_000, 200, AFTER)
+
+    dataset = with_reserve(pd.concat([lab1, before, at_the_anchor, teacher, new], ignore_index=True))
+
+    assert reserved_ids(dataset) <= set(range(10_000, 10_200)) and reserved_ids(dataset)
+
+
+def test_the_frozen_recent_test_is_left_as_it_is_even_if_its_posts_look_new():
+    new = api_rows(10_000, 300, AFTER)
+    frozen = [int(post_id) for post_id in new["post_id"][:60]]
+
+    dataset = with_reserve(new, recent_test_ids=frozen)
+
+    assert ids(dataset.recent) == frozen  # le test récent n'est ni réduit ni tiré de nouveau
+    assert not set(frozen) & reserved_ids(dataset)
+
+
+def test_a_copy_of_a_reserved_post_is_not_trained_on():
+    posts = pd.concat(
+        [
+            numbered_posts(30),
+            api_rows(10_000, 300, AFTER),
+            make_posts([(-1, "API QUESTION number 10000", ["python"], "teacher")]),  # copie du titre
+        ],
+        ignore_index=True,
+    )
+
+    dataset = with_reserve(posts, reserve_fraction=1.0)
+
+    assert reserved_ids(dataset) == set(range(10_000, 10_300))
+    assert -1 not in [*dataset.train["post_id"], *dataset.val["post_id"]]
+
+
+def test_without_a_starting_moment_nothing_is_reserved():
+    new = api_rows(10_000, 100, AFTER)
+
+    dataset = prepare_posts(new, [])
+
+    assert dataset.reserved is None
+    assert len(dataset.train) + len(dataset.val) == 100
+
+
+def test_the_reserved_fraction_is_a_parameter_from_none_to_all():
+    posts = pd.concat([numbered_posts(30), api_rows(10_000, 100, AFTER)], ignore_index=True)
+
+    none = with_reserve(posts, reserve_fraction=0.0)
+    everything = with_reserve(posts, reserve_fraction=1.0)
+
+    assert reserved_ids(none) == set() and none.reserved["count"] == 0
+    assert len(none.train) + len(none.val) == 130
+    assert reserved_ids(everything) == set(range(10_000, 10_100))
+    for fraction in (-0.1, 1.5):
+        with pytest.raises(prepare.PrepareError, match="réserv"):
+            with_reserve(posts, reserve_fraction=fraction)
+
+
+def test_a_post_that_is_only_reserved_does_not_enter_the_vocabulary():
+    old = numbered_posts(30, first_id=1)  # python
+    new = api_rows(10_000, 40, AFTER, tags=("only-in-new-posts",))
+
+    dataset = with_reserve(pd.concat([old, new], ignore_index=True), reserve_fraction=1.0)
+
+    assert dataset.vocabulary == ["python"]
+
+
+def test_the_reserve_is_written_in_the_manifest_and_read_back(tmp_path):
+    dataset = with_reserve(pd.concat([numbered_posts(30), api_rows(10_000, 300, AFTER)], ignore_index=True))
+
+    prepare.write_dataset(dataset, tmp_path)
+
+    manifest = json.loads((tmp_path / "dataset.json").read_bytes())
+    assert manifest["format_version"] == 3  # le format ne change pas : une clé de plus, facultative
+    assert manifest["reserved"] == {
+        "fraction": 0.2,
+        "after": ANCHOR,
+        "count": len(dataset.reserved["post_ids"]),
+        "post_ids": sorted(dataset.reserved["post_ids"]),
+    }
+    assert prepare.read_dataset(tmp_path).reserved == manifest["reserved"]
+    assert prepare.read_dataset(tmp_path).revision == dataset.revision
+
+
+def test_a_dataset_manifest_without_the_reserve_is_still_readable(tmp_path):
+    prepare.write_dataset(small_dataset(), tmp_path)
+    path = tmp_path / "dataset.json"
+    manifest = json.loads(path.read_bytes())
+    manifest.pop("reserved", None)
+    path.write_bytes(json.dumps(manifest).encode("utf-8"))
+
+    again = prepare.read_dataset(tmp_path)
+
+    assert again.reserved is None and again.revision == manifest["revision"]
+
+
+def test_a_dataset_without_reserve_has_the_same_revision_as_before_the_reserve_existed():
+    posts = numbered_posts(60)
+
+    assert prepare_posts(posts, [1, 2]).revision == prepare_posts(posts, [1, 2], reserve_after=None).revision
+    assert prepare_posts(posts, [1, 2]).reserved is None

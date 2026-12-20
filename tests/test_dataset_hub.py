@@ -553,16 +553,25 @@ class Machine:
         self.recent = root / "data" / "recent_test_all_tags.jsonl"
         self.teacher = root / "data-prof" / "stackoverflow_questions.csv"
 
-    def fill(self, pages=(1, 2), recent=True, teacher=True):
+    def fill(self, pages=(1, 2), recent=True, teacher=True, marker=None):
         self.cache.mkdir(parents=True, exist_ok=True)
         self.pages.write_bytes(b"".join(page(n) for n in pages))
         self.state.write_bytes(b'{"anchor": "2026-01-01T00:00:00+00:00", "backoff_until": null}\n')
+        if marker:
+            self.set_marker(marker)
         if recent:
             self.recent.write_bytes(b'{"post_id": 7, "date": null, "title": "R", "tags": []}\n')
         if teacher:
             self.teacher.parent.mkdir(parents=True, exist_ok=True)
             self.teacher.write_bytes(b"title;tags\nfake;python\n")
         return self
+
+    def set_marker(self, moment, backoff_until=None):
+        """Le repère « collecté jusqu'à » de `state.json` (l'instant de départ est le 2026-01-01)."""
+        state = {"anchor": "2026-01-01T00:00:00+00:00", "backoff_until": backoff_until}
+        if moment is not None:
+            state["collected_until"] = moment
+        self.state.write_bytes((json.dumps(state) + "\n").encode())
 
     def publish(self, pin_file, **options):
         options.setdefault("teacher_csv", self.teacher if self.teacher.exists() else None)
@@ -781,6 +790,52 @@ def test_publish_state_does_not_compare_optional_files_it_does_not_send(
     assert repo.files["state/recent_test_all_tags.jsonl"] == old_machine.recent.read_bytes()
 
 
+def test_publish_state_refuses_to_replace_a_hub_state_whose_marker_is_further_even_with_the_same_pages(
+    tmp_path, pin_file, repo
+):
+    Machine(tmp_path / "hub").fill(marker="2026-03-10T00:00:00+00:00").publish(pin_file)
+    on_hub = dict(repo.files)
+    behind = Machine(tmp_path / "behind").fill(marker="2026-02-01T00:00:00+00:00")
+
+    with pytest.raises(hub.HubError, match=r"state\.json.*--force"):
+        behind.publish(pin_file)
+
+    assert repo.files == on_hub
+    behind.publish(pin_file, force=True)
+    assert repo.files["state/state.json"] == behind.state.read_bytes()
+
+
+def test_publish_state_treats_a_missing_marker_as_the_starting_moment(tmp_path, pin_file, repo):
+    Machine(tmp_path / "hub").fill().publish(pin_file)  # un état d'avant le mode incrémental
+    ahead = Machine(tmp_path / "ahead").fill(marker="2026-02-01T00:00:00+00:00")
+
+    ahead.publish(pin_file)  # en avance sur le Hub : part sans question
+
+    assert repo.files["state/state.json"] == ahead.state.read_bytes()
+    old = Machine(tmp_path / "old").fill()
+    with pytest.raises(hub.HubError, match=r"state\.json.*--force"):
+        old.publish(pin_file)  # l'ancien format est en retard sur le Hub : il ne l'écrase pas
+
+
+def test_publish_state_ignores_the_backoff_and_an_equal_marker(tmp_path, pin_file, repo):
+    Machine(tmp_path / "hub").fill(marker="2026-03-10T00:00:00+00:00").publish(pin_file)
+    same = Machine(tmp_path / "same").fill(marker="2026-03-10T00:00:00+00:00")
+    same.set_marker("2026-03-10T00:00:00+00:00", backoff_until=1234.5)
+
+    same.publish(pin_file)
+
+    assert repo.files["state/state.json"] == same.state.read_bytes()
+
+
+def test_publish_state_checks_the_marker_of_the_local_state_before_sending(old_machine, pin_file, repo):
+    old_machine.set_marker("not a date")
+
+    with pytest.raises(hub.HubError, match="rien n'est publié"):
+        old_machine.publish(pin_file)
+
+    assert repo.commits == []
+
+
 # --- état de la collecte : téléchargement ------------------------------------------------------
 
 
@@ -834,6 +889,41 @@ def test_download_state_overwrites_a_local_state_the_hub_lacks_only_when_forced(
 
     local.download(pin_file, force=True)
     assert local.snapshot() == old_machine.snapshot()
+
+
+def test_download_state_does_not_overwrite_a_local_marker_that_is_further_than_the_hubs(
+    tmp_path, pin_file, repo
+):
+    Machine(tmp_path / "hub").fill(marker="2026-02-01T00:00:00+00:00").publish(pin_file)
+    local = Machine(tmp_path / "local").fill(marker="2026-03-10T00:00:00+00:00")  # mêmes requêtes
+    before = local.snapshot()
+
+    with pytest.raises(hub.HubError, match=r"state\.json.*--force"):
+        local.download(pin_file)
+
+    assert local.snapshot() == before
+    local.download(pin_file, force=True)
+    assert local.state.read_bytes() == repo.files["state/state.json"]
+
+
+def test_download_state_updates_a_local_marker_that_is_behind_or_missing(tmp_path, pin_file, repo):
+    Machine(tmp_path / "hub").fill(marker="2026-03-10T00:00:00+00:00").publish(pin_file)
+    for number, marker in enumerate((None, "2026-02-01T00:00:00+00:00", "2026-03-10T00:00:00+00:00")):
+        local = Machine(tmp_path / f"local-{number}").fill(marker=marker)
+
+        local.download(pin_file)
+
+        assert local.state.read_bytes() == repo.files["state/state.json"]
+
+
+def test_download_state_compares_a_local_marker_with_the_starting_moment_of_an_old_hub_state(
+    tmp_path, pin_file, repo
+):
+    Machine(tmp_path / "hub").fill().publish(pin_file)  # sans repère : l'instant de départ
+    local = Machine(tmp_path / "local").fill(marker="2026-01-05T00:00:00+00:00")
+
+    with pytest.raises(hub.HubError, match=r"state\.json.*--force"):
+        local.download(pin_file)
 
 
 def test_download_state_keeps_local_files_the_hub_does_not_have(tmp_path, pin_file, repo):

@@ -38,7 +38,8 @@ fichier de l'enseignant) n'efface pas celui du Hub. Elle refuse, sans rien envoy
 `download-state` remet les fichiers aux chemins que lisent `tag-suggest-collect` et
 `tag-suggest-prepare`, et refuse, sans rien écrire, d'écraser un
 état local que le Hub n'a pas (requêtes en plus, autre test récent, autre fichier de l'enseignant) :
-`--force` l'écrase.
+`--force` l'écrase. Le repère « collecté jusqu'à » de `state.json` (collecte incrémentale) fait partie de
+ce que ces gardes comparent : un état plus avancé n'est jamais écrasé sans `--force`.
 
 Ces commandes demandent un token du Hub (`HF_TOKEN` ou `hf auth login`), même pour télécharger :
 le dataset est privé. Les poids, eux, se téléchargent toujours sans token.
@@ -53,7 +54,6 @@ import shutil
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
 from huggingface_hub import dataset_info, get_token, snapshot_download, upload_folder
@@ -211,7 +211,7 @@ def _check_state(cache_dir: Path, recent_test: Path) -> None:
     try:
         stackexchange.read_posts(cache_dir)
         state = json.loads((cache_dir / stackexchange.STATE_FILE).read_text(encoding="utf-8"))
-        datetime.fromisoformat(state["anchor"])
+        stackexchange.read_marker(cache_dir / stackexchange.STATE_FILE)  # instant de départ et repère
         state["backoff_until"]  # noqa: B018 : la clé doit être là
         if recent_test.exists():
             stackexchange.read_recent_test(recent_test)
@@ -236,7 +236,9 @@ def publish_state(
 
     Sans `force`, un état du Hub qui contient ce que le local n'a pas (lignes de `pages.jsonl` en
     plus, autre test récent, autre fichier de l'enseignant) fait refuser l'envoi : c'est le sens
-    inverse de la garde de `download_state`. Un local en avance ou égal part sans question.
+    inverse de la garde de `download_state`. Un local en avance ou égal part sans question. Le repère
+    « collecté jusqu'à » de `state.json` compte comme les requêtes : un état du Hub plus avancé n'est
+    pas écrasé.
     """
     cache_dir, recent_test, pin_path = Path(cache_dir), Path(recent_test), Path(pin_path)
     if teacher_csv is not None and not Path(teacher_csv).is_file():
@@ -289,7 +291,12 @@ def _holds_more(name: str, mine: Path, other: Path) -> bool:
         # Le cache ne fait que grandir : seules les lignes terminées comptent (une écriture coupée se refait).
         return not _complete_lines(mine) <= _complete_lines(other)
     if name == STATE_NAME:
-        return False  # l'instant de départ et le backoff : sans les requêtes, rien à perdre
+        # Le backoff ne compte pas. Le repère « collecté jusqu'à » si : écraser un état plus avancé ferait
+        # refaire des pages (sans l'état plus avancé, ses requêtes n'ont pas forcément été faites ici).
+        try:
+            return stackexchange.read_marker(mine) > stackexchange.read_marker(other)
+        except (OSError, ValueError, KeyError, TypeError):
+            return False  # un état illisible n'est pas un état à protéger
     # Test récent figé, fichier de l'enseignant : deux versions différentes, on ne choisit pas.
     return other.exists() and mine.read_bytes() != other.read_bytes()
 
@@ -339,8 +346,9 @@ def download_state(
     """Remet l'état de la collecte, le test récent et le fichier de l'enseignant aux chemins donnés.
 
     Prend la **dernière** révision du repo, pas celle qui est épinglée (l'épinglage est celui du
-    dataset préparé). Sans `force`, un état local que le Hub n'a pas (requêtes en plus, autre test
-    récent, autre fichier de l'enseignant) fait refuser tout le téléchargement : rien n'est écrit. Un
+    dataset préparé). Sans `force`, un état local que le Hub n'a pas (requêtes en plus, repère
+    « collecté jusqu'à » plus avancé, autre test récent, autre fichier de l'enseignant) fait refuser
+    tout le téléchargement : rien n'est écrit. Un
     fichier facultatif absent du Hub laisse le local tel quel. Renvoie les fichiers écrits.
     """
     cache_dir, recent_test, teacher_csv = Path(cache_dir), Path(recent_test), Path(teacher_csv)
