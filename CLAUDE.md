@@ -40,7 +40,7 @@ Une seule image (`Dockerfile`, config dans `docker/` : Nginx sur 7860, FastAPI, 
 
 ### CI
 
-`.github/workflows/ci.yml` (ADR-0013) : lint, tests rapides, intégration (`tag-suggest-download --model classic` vers `TAG_SUGGEST_ARTIFACTS_DIR`), build de l'image et fumée, sans LFS ; intégration et image sont sautées avec un `::warning::` tant que `models.lock.json` n'épingle aucune révision. Détails dans la section CI du README.
+`.github/workflows/ci.yml` (ADR-0013) : lint, tests rapides, intégration (`tag-suggest-download --model classic` vers `TAG_SUGGEST_ARTIFACTS_DIR`), build de l'image et fumée, sans LFS ; intégration et image sont sautées avec un `::warning::` tant que `models.lock.json` n'épingle aucune révision. Aucune CI sur `dev` (ni ses push ni les PR qui la visent) ; une PR `dev` → `main` et les push sur `main` ont la CI habituelle. Détails dans la section CI du README.
 
 ### Déploiement
 
@@ -49,6 +49,8 @@ Render, offre gratuite, modèle classique seul (ADR-0014, remplace ADR-0009). `.
 ## Commits
 
 Toujours passer par les skills : `/commit` pour committer, `/push` pour committer et pousser. Ne jamais lancer `git commit` ou `git push` à la main.
+
+Branches : par défaut, pousser sur `dev` (aucune CI). Le passage de `dev` à `main` se fait par une pull request avec la CI habituelle ; le merge déploie si la CI de `main` est verte. Pousser directement sur `main` seulement quand l'utilisateur dit qu'il n'y a pas besoin de vérifier (la CI tourne quand même sur `main` et le déploiement attend qu'elle soit verte).
 
 ## Agent skills
 
