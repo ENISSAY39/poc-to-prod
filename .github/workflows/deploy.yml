@@ -1,6 +1,6 @@
 # Déploiement sur Render (ADR-0014) : après une CI verte sur un push vers main, ou à la main
-# (Actions > Deploy > Run workflow).
-#   image  : build de l'image (même Dockerfile que la CI) et push sur GHCR, :<sha> et :latest
+# (Actions > Deploy > Run workflow). Jamais depuis dev, que la CI ne vérifie pas.
+#   image : build de l'image (même Dockerfile que la CI) et push sur GHCR, :<sha> et :latest
 #   render : deploy hook avec imgURL=:<sha>, attente du statut live, puis /api/health public
 #            et révision des poids servie == révision épinglée
 # Sans révision épinglée, rien n'est fait. Sans les secrets/variables Render, l'image est
@@ -29,7 +29,7 @@ jobs:
   pin:
     name: Révision épinglée
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/dev') ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 5

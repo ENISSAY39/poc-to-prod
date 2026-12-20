@@ -67,6 +67,17 @@ def test_the_developer_mode_says_how_many_tags_each_model_knows(api):
     assert any("Tags connus" in caption.value for caption in app.caption)
 
 
+def test_only_the_developer_mode_links_to_the_retraining_history(api):
+    link = "docs/historique-modeles.md"
+    app = run_app()
+    assert not any(link in caption.value for caption in app.caption)
+
+    app.toggle[0].set_value(True).run()
+
+    assert not app.exception
+    assert any(link in caption.value for caption in app.caption)
+
+
 def test_api_error_is_displayed_as_a_message(api, monkeypatch):
     def refuse(self, title, **params):
         raise ApiError("Requête refusée par l'API.\ntitle : trop long", 422)

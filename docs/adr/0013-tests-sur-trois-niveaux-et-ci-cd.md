@@ -19,3 +19,7 @@ La CI tourne à chaque push et à chaque PR : installation uv avec cache, lint, 
 ## Consequences
 
 Seul le job de déploiement dépend de l'hébergeur (ADR-0009) : changer d'hébergement ne touche pas au reste de la CI. Le cache du téléchargement de BERT reste valable tant que la révision épinglée ne change pas.
+
+## Amendement
+
+Amendé pour la branche `dev`, où le travail est poussé par défaut : la CI n'y tourne pas, ni sur ses push ni sur les PR qui la visent. Une PR de `dev` vers `main` a la CI habituelle, comme les autres branches. Le déploiement à la main est refusé depuis `dev`.

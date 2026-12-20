@@ -1,5 +1,6 @@
-# CI (ADR-0013) : à chaque push et chaque pull request.
-#   test  : lint, tests rapides, puis test d'intégration avec l'artefact classique du Hub
+# CI (ADR-0013) : à chaque push et chaque pull request, sauf pour la branche dev (ni ses push ni
+# les PR qui la visent). Une PR de dev vers main est vérifiée, y compris à chaque push sur dev.
+#   test : lint, tests rapides, puis test d'intégration avec l'artefact classique du Hub
 #   image : build de l'image (cache des couches), puis test de fumée du conteneur
 # Pas de Git LFS (ADR-0003) : les poids viennent du HF Hub, à la révision de models.lock.json.
 # Tant que cette révision est nulle (poids pas encore publiés, voir README), l'intégration et
@@ -8,7 +9,9 @@ name: CI
 
 on:
   push:
+    branches-ignore: [dev]
   pull_request:
+    branches-ignore: [dev] # branche visée par la PR, pas sa branche source
 
 concurrency:
   group: ci-${{ github.ref }}
