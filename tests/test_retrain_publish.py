@@ -32,10 +32,11 @@ from retrain_support import (
     tree_of,
 )
 
-from tag_suggest import history, hub, pullrequest
+from tag_suggest import history, history_report, hub, pullrequest
 
 METRICS = ("precision@3", "recall@3", "f1_micro", "f1_macro")
-COMMITTED_FILES = ["metrics-history.jsonl", "models.lock.json"]
+REPORT = "docs/historique-modeles.md"
+COMMITTED_FILES = [REPORT, "metrics-history.jsonl", "models.lock.json"]
 
 
 @pytest.fixture
@@ -182,6 +183,24 @@ def test_the_model_card_is_drawn_from_the_history_including_past_retrainings(ben
     assert "refusé" in card
 
 
+# --- le fichier lisible de l'historique ------------------------------------------------------------
+
+
+def test_the_readable_history_of_the_pull_request_has_the_past_and_the_new_retraining(
+    bench, hub_fake, weak
+):
+    history.append_records(bench.history, [past_line("2025-11-02T10:00:00+01:00", "refused", 0.1, 0.1)])
+    history_report.write(bench.history)
+    bench.repo.commit_all("Add a past retraining")
+
+    bench.run()
+
+    committed = bench.repo.git("show", f"HEAD:{REPORT}")
+    assert committed == history_report.render(history.read_records(bench.history))
+    assert hub_fake.head in committed  # la révision publiée
+    assert "## 2025-11-02 10:00 : refusé" in committed
+
+
 # --- Git et la PR -----------------------------------------------------------------------------------
 
 
@@ -203,7 +222,7 @@ def test_the_change_is_committed_on_a_new_dated_branch_and_pushed(bench, hub_fak
     assert "Co-Authored-By" not in message and "Generated with" not in message
 
 
-def test_only_the_two_files_are_committed_whatever_else_the_user_has_changed(bench, hub_fake, weak):
+def test_only_the_command_files_are_committed_whatever_else_the_user_has_changed(bench, hub_fake, weak):
     repo = bench.repo.path
     (repo / "notes.txt").write_text("modifié à la main\n", encoding="utf-8")  # suivi, modifié
     (repo / "staged.txt").write_text("prêt à committer\n", encoding="utf-8")
@@ -265,10 +284,11 @@ def test_a_refused_model_is_not_published_and_its_line_stays_in_the_local_histor
     assert gh_fake.pull_requests == []
     (line,) = bench.history_lines()
     assert (line["decision"], line["forced"], line["published_revision"]) == ("refused", False, None)
-    assert bench.repo.status() == ["?? metrics-history.jsonl"]  # à committer quand on veut
+    assert sorted(bench.repo.status()) == [f"?? {REPORT}", "?? metrics-history.jsonl"]  # à committer
+    assert ": refusé\n" in bench.report()
     output = capsys.readouterr().out
     assert "rien n'a été publié" in output.lower()
-    assert "metrics-history.jsonl" in output
+    assert "metrics-history.jsonl" in output and "historique-modeles.md" in output
 
 
 def test_force_publishes_a_refused_model_and_the_history_says_so(bench, hub_fake, gh_fake, same):
@@ -283,6 +303,7 @@ def test_force_publishes_a_refused_model_and_the_history_says_so(bench, hub_fake
     assert (
         "--force" in pr["stdin"] and line["reason"] in pr["stdin"]
     )  # la PR dit qu'on a passé outre, et quoi
+    assert ": refusé, publié avec --force\n" in bench.report()
 
 
 def test_force_goes_over_the_memory_limit_too(bench, hub_fake, gh_fake, weak, memory_fake):
@@ -316,6 +337,7 @@ def test_no_publish_trains_and_compares_but_changes_nothing(bench, hub_fake, gh_
     assert (
         not bench.history.exists()
     )  # un essai ne laisse aucune ligne : le vrai lancement n'en serait pas bloqué
+    assert not (bench.repo.path / REPORT).exists()
     assert gh_fake.calls == []
     assert bench.repo.branch() == "main"
     assert bench.repo.status() == []
@@ -351,12 +373,17 @@ def nothing_was_done(bench, hub_fake) -> None:
     assert bench.repo.branch() == "main"
 
 
-@pytest.mark.parametrize("modified", ["the pin file", "the tracked history", "an untracked history"])
+@pytest.mark.parametrize(
+    "modified", ["the pin file", "the tracked history", "an untracked history", "the readable history"]
+)
 def test_it_refuses_to_start_when_a_file_it_commits_is_already_modified(bench, hub_fake, weak, modified):
     if modified == "the pin file":
         bench.lock.write_text(
             bench.lock.read_text(encoding="utf-8").replace("someone", "other"), encoding="utf-8"
         )
+    elif modified == "the readable history":
+        (bench.repo.path / "docs").mkdir()
+        (bench.repo.path / REPORT).write_text("modifié à la main\n", encoding="utf-8")
     else:
         bench.history.write_text(
             json.dumps(past_line("2025-11-02", "refused", 0.1, 0.1)) + "\n", encoding="utf-8"
@@ -411,6 +438,25 @@ def test_it_refuses_to_start_without_gh(bench, hub_fake, gh_fake, weak):
 
 
 # --- les échecs : un état cohérent et un message clair -----------------------------------------------------
+
+
+def test_a_failure_while_writing_the_readable_history_keeps_the_publication_and_says_how_to_finish(
+    bench, hub_fake, gh_fake, weak, monkeypatch
+):
+    def broken(history_file):
+        raise OSError("disque plein")
+
+    monkeypatch.setattr(history_report, "write", broken)
+
+    with pytest.raises(SystemExit) as stop:
+        bench.run()
+
+    message = str(stop.value)
+    assert hub_fake.head in message and "disque plein" in message
+    assert "python -m tag_suggest.history_report" in message
+    assert bench.pinned()["revision"] == hub_fake.head  # la publication et sa ligne restent
+    assert bench.history_lines()[0]["published_revision"] == hub_fake.head
+    assert bench.repo.branch() == "main" and gh_fake.pull_requests == []
 
 
 def test_a_hub_failure_leaves_everything_as_it_was_and_a_second_try_works(bench, hub_fake, gh_fake, weak):

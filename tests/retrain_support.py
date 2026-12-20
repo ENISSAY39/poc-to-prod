@@ -306,5 +306,9 @@ class Bench:
         content = self.history.read_bytes().decode("utf-8")
         return [json.loads(line) for line in content.split("\n") if line]
 
+    def report(self) -> str:
+        """Le fichier lisible de l'historique, à côté de `metrics-history.jsonl`."""
+        return (self.repo.path / "docs" / "historique-modeles.md").read_text(encoding="utf-8")
+
     def pinned(self) -> dict:
         return json.loads(self.lock.read_text(encoding="utf-8"))
