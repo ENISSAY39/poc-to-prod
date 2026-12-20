@@ -72,8 +72,6 @@ def test_lab1_csv_is_read_into_the_common_format(tmp_path):
 
 # --- prepare_dataset : format commun -> train / validation / test historique ---
 
-VOCABULARY = ["python", "java", "c#"]
-
 
 def make_posts(rows):
     """Posts au format commun, à partir de `(post_id, title, tags[, source])`."""
@@ -98,6 +96,12 @@ def numbered_posts(count, first_id=1, tags=("python",)):
     return make_posts(numbered_rows(count, first_id, tags))
 
 
+def prepare_posts(posts, historical_test_ids, **options):
+    """`prepare_dataset` avec un seuil d'un exemple : les jeux d'essai sont trop petits pour 20."""
+    options.setdefault("min_tag_examples", 1)
+    return prepare.prepare_dataset(posts, historical_test_ids, **options)
+
+
 def ids(part):
     return sorted(int(i) for i in part["post_id"])
 
@@ -105,7 +109,7 @@ def ids(part):
 def test_historical_test_is_exactly_the_given_posts_and_absent_from_the_rest():
     posts = numbered_posts(100)
 
-    dataset = prepare.prepare_dataset(posts, VOCABULARY, historical_test_ids=[3, 7, 50])
+    dataset = prepare_posts(posts, historical_test_ids=[3, 7, 50])
 
     assert ids(dataset.test) == [3, 7, 50]
     assert set(ids(dataset.train)).isdisjoint(ids(dataset.test))
@@ -117,42 +121,120 @@ def test_historical_test_is_exactly_the_given_posts_and_absent_from_the_rest():
 def test_the_rest_is_split_into_train_and_validation_9_to_1():
     posts = numbered_posts(100)
 
-    dataset = prepare.prepare_dataset(posts, VOCABULARY, historical_test_ids=range(1, 11))
+    dataset = prepare_posts(posts, historical_test_ids=range(1, 11))
 
     assert (len(dataset.train), len(dataset.val), len(dataset.test)) == (81, 9, 10)
 
 
-def test_tags_outside_the_vocabulary_are_removed_and_posts_left_without_tag_are_excluded():
+def test_the_vocabulary_is_every_tag_with_enough_training_examples_most_frequent_first():
     posts = make_posts(
         [
-            (1, "has a known tag", ["python", "rust"]),
-            (2, "only an unknown tag", ["rust"]),
+            *numbered_rows(30, first_id=1, tags=("python",)),
+            *numbered_rows(40, first_id=100, tags=("java", "stream")),
+            *numbered_rows(2, first_id=200, tags=("rare",)),
+        ]
+    )
+
+    dataset = prepare.prepare_dataset(posts, [], min_tag_examples=10)
+
+    assert dataset.vocabulary == ["java", "stream", "python"]  # ex aequo par ordre alphabétique
+    assert dataset.min_tag_examples == 10
+
+
+def test_the_threshold_counts_the_training_posts_only():
+    posts = make_posts(
+        [
+            *numbered_rows(3, first_id=1, tags=("python", "tests-only")),  # test historique
+            *numbered_rows(2, first_id=4, tags=("python", "tests-only")),  # test récent
+            *numbered_rows(30, first_id=10, tags=("python",)),
+        ]
+    )
+
+    dataset = prepare.prepare_dataset(posts, [1, 2, 3], recent_test_ids=[4, 5], min_tag_examples=3)
+
+    assert dataset.vocabulary == ["python"]
+    assert dataset.test["tags"].tolist() == [["python"]] * 3
+
+
+def test_the_test_posts_keep_all_their_tags_of_the_new_vocabulary():
+    posts = make_posts(
+        [(1, "historical", ["python", "typescript"]), *numbered_rows(30, 10, tags=("python", "typescript"))]
+    )
+
+    dataset = prepare.prepare_dataset(posts, [1], min_tag_examples=10)
+
+    assert dataset.test["tags"].tolist() == [["python", "typescript"]]
+
+
+def test_rare_tags_are_removed_and_posts_left_without_tag_are_excluded():
+    posts = make_posts(
+        [
+            (1, "has a known tag", ["java", "rust"]),
+            (2, "only a rare tag", ["rust"]),
             *[(10 + i, f"filler {i}", ["java"]) for i in range(10)],
         ]
     )
 
-    dataset = prepare.prepare_dataset(posts, VOCABULARY, historical_test_ids=[])
+    dataset = prepare.prepare_dataset(posts, [], min_tag_examples=3)
 
     everything = pd.concat([dataset.train, dataset.val])
     assert 2 not in everything["post_id"].tolist()
-    assert everything.set_index("post_id").loc[1, "tags"] == ["python"]
-    assert dataset.vocabulary == VOCABULARY
+    assert everything.set_index("post_id").loc[1, "tags"] == ["java"]
+    assert dataset.vocabulary == ["java"]
     assert dataset.coverage == pytest.approx(11 / 12)
     assert dataset.report["without_vocabulary_tag"] == 1
+    assert dataset.report["distinct_tags"] <= 2
+
+
+QUESTION_TYPES = ["advice", "best-practices", "tooling-recommendation"]
+
+
+def test_the_tags_that_name_a_kind_of_question_are_excluded_by_default():
+    posts = make_posts(
+        [
+            *numbered_rows(30, tags=("python", *QUESTION_TYPES)),
+            (100, "only a kind of question", ["advice"]),
+        ]
+    )
+
+    dataset = prepare.prepare_dataset(posts, [], min_tag_examples=5)
+
+    assert dataset.vocabulary == ["python"]
+    assert dataset.excluded_tags == QUESTION_TYPES
+    assert 100 not in [*dataset.train["post_id"], *dataset.val["post_id"]]
+
+
+def test_the_excluded_tags_can_be_chosen():
+    posts = make_posts(numbered_rows(30, tags=("python", "advice")))
+
+    dataset = prepare.prepare_dataset(posts, [], min_tag_examples=5, excluded_tags=["python"])
+
+    assert dataset.vocabulary == ["advice"]
+    assert dataset.excluded_tags == ["python"]
+
+
+def test_a_threshold_that_no_tag_reaches_is_an_error():
+    with pytest.raises(prepare.PrepareError, match="min-tag-examples"):
+        prepare.prepare_dataset(numbered_posts(20), [], min_tag_examples=50)
+
+
+def test_a_threshold_below_one_is_an_error():
+    with pytest.raises(prepare.PrepareError, match="au moins 1"):
+        prepare.prepare_dataset(numbered_posts(20), [], min_tag_examples=0)
 
 
 def test_a_missing_historical_test_post_is_an_error():
     posts = numbered_posts(20)
 
     with pytest.raises(prepare.PrepareError, match="1 post"):
-        prepare.prepare_dataset(posts, VOCABULARY, historical_test_ids=[1, 2, 999])
+        prepare_posts(posts, historical_test_ids=[1, 2, 999])
 
 
 def test_a_historical_test_post_without_tag_of_the_vocabulary_is_an_error():
-    posts = make_posts([(1, "one", ["python"]), (2, "two", ["rust"])])
+    posts = make_posts([(1, "one", ["python"]), (2, "two", ["rust"]), *numbered_rows(10, first_id=10)])
 
-    with pytest.raises(prepare.PrepareError, match="1 post"):
-        prepare.prepare_dataset(posts, VOCABULARY, historical_test_ids=[1, 2])
+    with pytest.raises(prepare.PrepareError, match="1 post.*vocabulaire"):
+        prepare_posts(posts, historical_test_ids=[1, 2])
 
 
 def test_duplicate_identifiers_are_removed_keeping_the_first_post():
@@ -164,7 +246,7 @@ def test_duplicate_identifiers_are_removed_keeping_the_first_post():
         ]
     )
 
-    dataset = prepare.prepare_dataset(posts, VOCABULARY, historical_test_ids=[])
+    dataset = prepare_posts(posts, historical_test_ids=[])
 
     everything = pd.concat([dataset.train, dataset.val]).set_index("post_id")
     assert everything.index.is_unique
@@ -181,7 +263,7 @@ def test_duplicate_titles_are_removed_across_sources_ignoring_case_and_spacing()
         ]
     )
 
-    dataset = prepare.prepare_dataset(posts, VOCABULARY, historical_test_ids=[])
+    dataset = prepare_posts(posts, historical_test_ids=[])
 
     everything = pd.concat([dataset.train, dataset.val])
     assert 1 in everything["post_id"].tolist()
@@ -195,10 +277,11 @@ def test_a_copy_of_a_historical_test_post_is_removed_from_train_and_validation()
             (1, "A title that is in the historical test", ["python"], "lab1"),
             (-7, "a title that is in the historical TEST", ["python"], "teacher"),
             *[(10 + i, f"filler {i}", ["java"]) for i in range(10)],
+            *numbered_rows(5, first_id=50),  # python doit être au vocabulaire, donc à l'entraînement
         ]
     )
 
-    dataset = prepare.prepare_dataset(posts, VOCABULARY, historical_test_ids=[1])
+    dataset = prepare_posts(posts, historical_test_ids=[1])
 
     assert ids(dataset.test) == [1]
     assert -7 not in [*dataset.train["post_id"], *dataset.val["post_id"]]
@@ -206,10 +289,15 @@ def test_a_copy_of_a_historical_test_post_is_removed_from_train_and_validation()
 
 def test_two_historical_test_posts_with_the_same_title_are_both_kept():
     posts = make_posts(
-        [(1, "same title", ["python"]), (2, "same title", ["java"]), *numbered_rows(10, first_id=10)]
+        [
+            (1, "same title", ["python"]),
+            (2, "same title", ["java"]),
+            *numbered_rows(10, first_id=10),
+            *numbered_rows(5, first_id=50, tags=("java",)),
+        ]
     )
 
-    dataset = prepare.prepare_dataset(posts, VOCABULARY, historical_test_ids=[1, 2])
+    dataset = prepare_posts(posts, historical_test_ids=[1, 2])
 
     assert ids(dataset.test) == [1, 2]
 
@@ -218,9 +306,9 @@ def test_split_is_reproducible_for_a_given_seed_whatever_the_order_of_the_rows()
     posts = numbered_posts(200)
     shuffled = posts.sample(frac=1, random_state=3)
 
-    first = prepare.prepare_dataset(posts, VOCABULARY, [1, 2, 3], seed=7)
-    again = prepare.prepare_dataset(shuffled, VOCABULARY, [1, 2, 3], seed=7)
-    other = prepare.prepare_dataset(posts, VOCABULARY, [1, 2, 3], seed=8)
+    first = prepare_posts(posts, [1, 2, 3], seed=7)
+    again = prepare_posts(shuffled, [1, 2, 3], seed=7)
+    other = prepare_posts(posts, [1, 2, 3], seed=8)
 
     assert first.val["post_id"].tolist() == again.val["post_id"].tolist()
     assert first.train["post_id"].tolist() == again.train["post_id"].tolist()
@@ -238,9 +326,10 @@ def small_dataset(seed=1):
             (3, 'Accents é, quotes " and ; semicolons\u2028and a line separator', ["c#"]),
             (-4, "from the teacher", ["python", "c#"], "teacher"),
             *numbered_rows(20, first_id=10, tags=("java",)),
+            *numbered_rows(6, first_id=40, tags=("python", "null", "c#")),
         ]
     )
-    return prepare.prepare_dataset(posts, ["python", "java", "c#", "null"], [1, 2], seed=seed)
+    return prepare_posts(posts, [1, 2], seed=seed)
 
 
 def test_written_dataset_is_read_back_unchanged(tmp_path):
@@ -254,6 +343,7 @@ def test_written_dataset_is_read_back_unchanged(tmp_path):
     assert again.vocabulary == dataset.vocabulary
     assert (again.seed, again.coverage, again.revision) == (dataset.seed, dataset.coverage, dataset.revision)
     assert again.report == dataset.report
+    assert (again.min_tag_examples, again.excluded_tags) == (1, sorted(QUESTION_TYPES))
 
 
 def test_writing_the_same_dataset_twice_gives_identical_files(tmp_path):
@@ -277,7 +367,7 @@ def test_revision_changes_when_a_title_changes():
     posts = pd.concat([base.train, base.val, base.test]).sort_values("post_id").reset_index(drop=True)
     posts.loc[posts["post_id"] == 1, "title"] = "Another title"
 
-    edited = prepare.prepare_dataset(posts, base.vocabulary, [1, 2], seed=base.seed)
+    edited = prepare_posts(posts, [1, 2], seed=base.seed)
 
     assert edited.revision != base.revision
 
@@ -390,7 +480,7 @@ def test_an_unreadable_recent_test_is_a_preparation_error(tmp_path):
 def test_recent_test_is_exactly_the_given_posts_and_absent_from_the_rest():
     posts = numbered_posts(100)
 
-    dataset = prepare.prepare_dataset(posts, VOCABULARY, [3, 7], recent_test_ids=[20, 40, 60])
+    dataset = prepare_posts(posts, [3, 7], recent_test_ids=[20, 40, 60])
 
     assert ids(dataset.recent) == [20, 40, 60]
     assert ids(dataset.test) == [3, 7]  # le test historique ne change pas
@@ -400,7 +490,7 @@ def test_recent_test_is_exactly_the_given_posts_and_absent_from_the_rest():
 
 
 def test_without_recent_test_ids_the_recent_test_is_empty():
-    dataset = prepare.prepare_dataset(numbered_posts(30), VOCABULARY, [1])
+    dataset = prepare_posts(numbered_posts(30), [1])
 
     assert dataset.recent.empty
     assert list(dataset.recent.columns) == prepare.COLUMNS
@@ -409,8 +499,8 @@ def test_without_recent_test_ids_the_recent_test_is_empty():
 def test_the_recent_test_does_not_change_the_historical_test_or_what_is_left_to_split():
     posts = numbered_posts(100)
 
-    without = prepare.prepare_dataset(posts, VOCABULARY, [3, 7])
-    with_recent = prepare.prepare_dataset(posts, VOCABULARY, [3, 7], recent_test_ids=[20, 40])
+    without = prepare_posts(posts, [3, 7])
+    with_recent = prepare_posts(posts, [3, 7], recent_test_ids=[20, 40])
 
     assert ids(with_recent.test) == ids(without.test)
     assert len(with_recent.train) + len(with_recent.val) == len(without.train) + len(without.val) - 2
@@ -423,10 +513,11 @@ def test_a_copy_of_a_recent_test_post_is_removed_from_train_and_validation_and_t
             (-7, "  a RECENT question  about sorting ", ["python"], "teacher"),  # même titre normalisé
             (8, "Another title from the lab", ["java"], "lab1"),
             *[(10 + i, f"filler {i}", ["java"]) for i in range(10)],
+            *numbered_rows(5, first_id=50),
         ]
     )
 
-    dataset = prepare.prepare_dataset(posts, VOCABULARY, [], recent_test_ids=[9001])
+    dataset = prepare_posts(posts, [], recent_test_ids=[9001])
 
     assert ids(dataset.recent) == [9001]  # le post de l'API reste dans le test récent
     # Sa copie d'entraînement est retirée.
@@ -439,10 +530,11 @@ def test_a_recent_test_post_that_is_also_the_teachers_post_stays_in_the_test_wha
         (-7, "same question", ["python"], "teacher"),
         (9001, "Same  QUESTION", ["python"], "api"),
         *[(10 + i, f"filler {i}", ["java"]) for i in range(10)],
+        *numbered_rows(5, first_id=50),
     ]
 
     for ordered in (rows, rows[::-1]):
-        dataset = prepare.prepare_dataset(make_posts(ordered), VOCABULARY, [], recent_test_ids=[9001])
+        dataset = prepare_posts(make_posts(ordered), [], recent_test_ids=[9001])
 
         assert ids(dataset.recent) == [9001]
         assert -7 not in [*dataset.train["post_id"], *dataset.val["post_id"]]
@@ -452,14 +544,25 @@ def test_a_missing_recent_test_post_is_an_error():
     posts = numbered_posts(20)
 
     with pytest.raises(prepare.PrepareError, match="test récent"):
-        prepare.prepare_dataset(posts, VOCABULARY, [1], recent_test_ids=[2, 999])
+        prepare_posts(posts, [1], recent_test_ids=[2, 999])
 
 
-def test_a_recent_test_post_without_tag_of_the_vocabulary_is_an_error():
-    posts = make_posts([(1, "one", ["python"]), (2, "two", ["rust"]), *numbered_rows(5, first_id=10)])
+def test_a_recent_test_post_without_tag_of_the_vocabulary_is_left_out_of_the_test_and_counted():
+    posts = make_posts(
+        [
+            (1, "one", ["python"]),
+            (2, "two", ["rare"]),
+            (3, "three", ["python"]),
+            (-2, "TWO", ["python"], "teacher"),  # même titre qu'un post du test récent
+            *numbered_rows(10, first_id=10),
+        ]
+    )
 
-    with pytest.raises(prepare.PrepareError, match="test récent.*vocabulaire"):
-        prepare.prepare_dataset(posts, VOCABULARY, [1], recent_test_ids=[2])
+    dataset = prepare.prepare_dataset(posts, [1], recent_test_ids=[2, 3], min_tag_examples=2)
+
+    assert ids(dataset.recent) == [3]
+    assert dataset.report["recent_without_vocabulary_tag"] == 1
+    assert not {2, -2} & {*dataset.train["post_id"], *dataset.val["post_id"]}
 
 
 def test_the_recent_test_keeps_the_copy_of_the_first_source_when_a_post_comes_twice():
@@ -471,7 +574,7 @@ def test_the_recent_test_keeps_the_copy_of_the_first_source_when_a_post_comes_tw
         ]
     )
 
-    dataset = prepare.prepare_dataset(posts, VOCABULARY, [], recent_test_ids=[9001])
+    dataset = prepare_posts(posts, [], recent_test_ids=[9001])
 
     assert dataset.recent["title"].tolist() == ["Frozen version of the title"]
 
@@ -488,12 +591,11 @@ def dataset_with_recent(seed=1):
             (9002, "Another recent title", ["python", "java"], "api"),
             (-4, "another recent TITLE", ["python"], "teacher"),  # copie d'un post du test récent
             *numbered_rows(20, first_id=10, tags=("java",)),
+            *numbered_rows(6, first_id=40, tags=("python", "null", "c#")),
         ]
     )
     posts.loc[posts["source"] == "api", "date"] = "2024-05-06T07:08:09Z"
-    return prepare.prepare_dataset(
-        posts, ["python", "java", "c#", "null"], [1, 2], seed=seed, recent_test_ids=[9001, 9002]
-    )
+    return prepare_posts(posts, [1, 2], seed=seed, recent_test_ids=[9001, 9002])
 
 
 def test_the_recent_test_is_written_and_read_back_with_its_dates(tmp_path):
@@ -526,10 +628,10 @@ def test_the_revision_covers_the_recent_test():
     posts = pd.concat([base.train, base.val, base.test, base.recent]).reset_index(drop=True)
 
     options = {"seed": base.seed}
-    same = prepare.prepare_dataset(posts, base.vocabulary, [1, 2], recent_test_ids=[9001, 9002], **options)
+    same = prepare_posts(posts, [1, 2], recent_test_ids=[9001, 9002], **options)
     posts.loc[posts["post_id"] == 9001, "title"] = "An edited recent title"
-    edited = prepare.prepare_dataset(posts, base.vocabulary, [1, 2], recent_test_ids=[9001, 9002], **options)
-    fewer = prepare.prepare_dataset(posts, base.vocabulary, [1, 2], recent_test_ids=[9001], **options)
+    edited = prepare_posts(posts, [1, 2], recent_test_ids=[9001, 9002], **options)
+    fewer = prepare_posts(posts, [1, 2], recent_test_ids=[9001], **options)
 
     assert same.revision == base.revision
     assert edited.revision != base.revision
@@ -603,6 +705,7 @@ def test_a_dataset_written_before_the_recent_test_is_still_readable_without_rece
 
     assert again.revision == revision  # la révision d'avant reste vérifiée, pas recalculée autrement
     assert again.recent.empty and list(again.recent.columns) == prepare.COLUMNS
+    assert (again.min_tag_examples, again.excluded_tags) == (None, [])  # vocabulaire imposé
     for name in ("train", "val", "test"):
         pd.testing.assert_frame_equal(getattr(again, name), getattr(dataset, name))
 
@@ -616,14 +719,27 @@ def test_a_dataset_of_the_old_format_edited_after_writing_is_still_refused(tmp_p
         prepare.read_dataset(tmp_path / "old")
 
 
+def test_a_dataset_of_version_2_is_read_as_one_with_an_imposed_vocabulary(tmp_path):
+    prepare.write_dataset(dataset_with_recent(), tmp_path)
+    path = tmp_path / "dataset.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["format_version"] = 2
+    del manifest["min_tag_examples"], manifest["excluded_tags"]
+    path.write_bytes(json.dumps(manifest).encode("utf-8"))
+
+    again = prepare.read_dataset(tmp_path)
+
+    assert (again.min_tag_examples, again.excluded_tags, len(again.recent)) == (None, [], 2)
+
+
 def test_a_dataset_of_an_unknown_format_version_is_refused(tmp_path):
     prepare.write_dataset(small_dataset(), tmp_path)
     path = tmp_path / "dataset.json"
     manifest = json.loads(path.read_bytes())
-    manifest["format_version"] = 3
+    manifest["format_version"] = 4
     path.write_bytes(json.dumps(manifest).encode("utf-8"))
 
-    with pytest.raises(prepare.PrepareError, match="version de format 3"):
+    with pytest.raises(prepare.PrepareError, match="version de format 4"):
         prepare.read_dataset(tmp_path)
 
 

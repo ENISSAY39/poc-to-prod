@@ -60,6 +60,13 @@ def test_compare_asks_both_models_for_the_same_title(api):
     assert {call["title"] for call in api} == {"python list"}
 
 
+def test_the_developer_mode_says_how_many_tags_each_model_knows(api):
+    app = run_app()
+    app.toggle[0].set_value(True).run()
+
+    assert any("Tags connus" in caption.value for caption in app.caption)
+
+
 def test_api_error_is_displayed_as_a_message(api, monkeypatch):
     def refuse(self, title, **params):
         raise ApiError("Requête refusée par l'API.\ntitle : trop long", 422)

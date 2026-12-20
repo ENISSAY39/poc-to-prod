@@ -46,13 +46,20 @@ def train_and_save(
     data_revision: str | None = None,
     checkpoints_dir: str | Path | None = None,
     resume: bool = False,
+    n_jobs: int | None = None,
 ) -> TrainedModel:
     """Entraîne `model_name` sur `dataset.train`, l'évalue sur ses tests et écrit l'artefact dans `output`.
 
     `checkpoints_dir` et `resume` ne valent que pour BERT (ADR-0008) : lève `CheckpointError` si une
-    reprise demandée ne correspond pas à l'entraînement.
+    reprise demandée ne correspond pas à l'entraînement. `n_jobs` ne vaut que pour le modèle classique
+    d'un dataset au vocabulaire tiré des données (ADR-0017), qui a son propre réglage.
     """
-    model = suggester_class(model_name)(dataset.vocabulary)
+    min_tag_examples = getattr(dataset, "min_tag_examples", None)  # seul un dataset préparé en a un
+    suggester = suggester_class(model_name)
+    if model_name == "classic" and min_tag_examples is not None:
+        model = suggester.for_retraining(dataset.vocabulary, n_jobs=n_jobs)
+    else:
+        model = suggester(dataset.vocabulary)
     # Seul BERT écrit des checkpoints.
     options = {"checkpoint_dir": checkpoints_dir, "resume": resume} if model_name == "bert" else {}
     model.fit(
@@ -75,6 +82,7 @@ def train_and_save(
         **model.summary(),
         "coverage": dataset.coverage,
         "vocabulary_size": len(dataset.vocabulary),
+        **({"min_tag_examples": min_tag_examples} if min_tag_examples is not None else {}),
         "seed": seed,
         **({"data_revision": data_revision} if data_revision else {}),
         "n_train": len(dataset.train),

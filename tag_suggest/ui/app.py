@@ -23,7 +23,7 @@ from tag_suggest.ui.mode import (
     url_value,
     user_mode_model,
 )
-from tag_suggest.ui.results import merge_batch_results, metrics_table
+from tag_suggest.ui.results import merge_batch_results, metrics_caption, metrics_table
 
 MODEL_LABELS = {"classic": "Classique (TF-IDF + régression logistique)", "bert": "BERT (fine-tuné)"}
 SAMPLE_PATH = Path(__file__).parent / "sample_titles.csv"
@@ -89,7 +89,8 @@ def show_suggestion(result: dict, *, developer: bool = True) -> None:
 def show_test_metrics() -> None:
     with st.expander("Métriques de test des modèles"):
         try:
-            table = metrics_table(get_client().models())
+            models = get_client().models()
+            table = metrics_table(models)
         except ApiError as error:
             show_api_error(error)
             return
@@ -98,7 +99,7 @@ def show_test_metrics() -> None:
             return
         table.index = [MODEL_LABELS.get(name, name) for name in table.index]
         st.dataframe(table.style.format("{:.3f}"), width="stretch")
-        st.caption("Mesurées sur le même test set pour les deux modèles du lab.")
+        st.caption(metrics_caption(models, MODEL_LABELS))
 
 
 def user_page(served: list[str]) -> None:

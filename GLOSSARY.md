@@ -20,7 +20,7 @@ _Avoid_: label, catégorie, classe
 Le tag en `tag_position = 0` d'un post. Il n'est pas utilisé comme cible.
 
 **Vocabulaire de tags**:
-L'ensemble des K tags les plus fréquents (K = 50 par défaut) qu'un modèle sait suggérer. Les autres tags sont hors vocabulaire.
+L'ensemble des tags qu'un modèle sait suggérer ; les autres sont hors vocabulaire. Sa taille dépend des données : au lab 1, les K tags les plus fréquents (K = 50 par défaut) ; au réentraînement, tous les tags qui ont assez de posts d'entraînement (au moins 10 par défaut), sauf les tags qui disent le type de la question et non son sujet (`advice`, `best-practices`, `tooling-recommendation`). Il est noté dans le manifeste de chaque artefact.
 _Avoid_: classes, label set
 
 **Suggestion**:
@@ -64,7 +64,7 @@ L'entraînement d'un nouveau modèle classique sur des données plus nombreuses 
 _Avoid_: mise à jour du modèle, retraining
 
 **Dataset**:
-Les posts préparés pour le réentraînement : entraînement, validation, test historique et test récent, dans le vocabulaire de tags actuel, sans doublon. Sa révision est une empreinte de son contenu, notée dans le manifeste des artefacts entraînés dessus ; il est publié dans un dataset privé du HF Hub, dont le commit épinglé dans `models.lock.json` désigne les fichiers à télécharger.
+Les posts préparés pour le réentraînement : entraînement, validation, test historique et test récent, restreints au vocabulaire de tags tiré de son entraînement, sans doublon. Sa révision est une empreinte de son contenu, notée dans le manifeste des artefacts entraînés dessus ; il est publié dans un dataset privé du HF Hub, dont le commit épinglé dans `models.lock.json` désigne les fichiers à télécharger.
 _Avoid_: corpus, jeu de données
 
 **Test historique**:
@@ -72,7 +72,7 @@ Le test set figé du premier entraînement. Il permet de comparer un nouveau mod
 _Avoid_: ancien test
 
 **Test récent**:
-Un test set figé d'environ 2 000 posts des 12 derniers mois, issus de l'API Stack Exchange et tirés une seule fois. Il mesure un modèle sur les questions d'aujourd'hui.
+Un test set figé d'environ 2 000 posts des 12 derniers mois, issus de l'API Stack Exchange et tirés une seule fois, quels que soient leurs tags. Il mesure un modèle sur les questions d'aujourd'hui ; un post sans aucun tag du vocabulaire n'y est pas noté.
 _Avoid_: nouveau test
 
 **Seuil d'acceptation**:

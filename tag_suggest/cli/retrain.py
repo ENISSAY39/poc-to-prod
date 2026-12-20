@@ -1,7 +1,7 @@
 """Réentraîne le modèle classique, le compare au modèle publié, décide, et publie ce qui est accepté.
 
     tag-suggest-retrain [--dataset DOSSIER | --download-dataset] [--work-dir D] [--memory-limit-mb N]
-                        [--force | --no-publish] [--base BRANCHE] [--pin-file F] [--history F]
+                        [--force | --no-publish] [--base BRANCHE] [--pin-file F] [--history F] [--jobs N]
 
 Seul le modèle classique (TF-IDF + régression logistique) est réentraîné : BERT n'est pas servi en
 production (ADR-0014), le BERT publié reste tel qu'il est dans la révision épinglée, et sa reprise
@@ -9,7 +9,12 @@ d'entraînement est celle de `tag-suggest-train --model bert --resume` (ADR-0008
 
 La commande télécharge le modèle publié à la révision épinglée dans `models.lock.json` (sans token),
 entraîne un nouveau modèle sur le dataset préparé (ADR-0016), les évalue tous deux sur les mêmes test sets
-(historique et récent), affiche le tableau ancien contre nouveau et applique le seuil d'acceptation. Puis :
+(historique et récent), affiche le tableau ancien contre nouveau et applique le seuil d'acceptation.
+
+Le nouveau modèle connaît le vocabulaire du dataset, tiré des données (ADR-0017), et non celui du modèle
+publié : les deux sont jugés sur les mêmes posts et les mêmes bonnes réponses (les tags de ces posts dans
+le nouveau vocabulaire), et, à titre informatif, sur les seuls tags du modèle publié. Un dataset préparé
+avec l'ancien vocabulaire fixe est refusé. Puis :
 
 - modèle accepté (ou `--force`) : publie les poids et la fiche du modèle sur le Hub (token requis), épingle
   la révision dans `models.lock.json`, complète l'historique des métriques, committe ces deux fichiers
@@ -104,6 +109,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         default="main",
         help="branche de départ, et visée par la PR : il faut être dessus (défaut : %(default)s)",
     )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        help="processus d'entraînement en parallèle (défaut : la moitié des cœurs, 6 au plus)",
+    )
     what_to_publish = parser.add_mutually_exclusive_group()
     what_to_publish.add_argument(
         "--force",
@@ -136,9 +146,15 @@ def _run(args: argparse.Namespace) -> None:
     if args.download_dataset:
         dataset_hub.download(args.dataset, args.pin_file)
     dataset = prepare.read_dataset(args.dataset)
+    if dataset.min_tag_examples is None:
+        raise retrain.RetrainError(
+            f"{args.dataset} a été préparé avec l'ancien vocabulaire fixe (avant l'ADR-0017) : relancez "
+            "tag-suggest-prepare, puis tag-suggest-dataset publish --pin"
+        )
     print(
-        f"dataset {dataset.revision} : {len(dataset.train)} posts d'entraînement, {len(dataset.val)} de "
-        f"validation, test historique {len(dataset.test)}, test récent {len(dataset.recent)}"
+        f"dataset {dataset.revision} : {len(dataset.vocabulary)} tags, {len(dataset.train)} posts "
+        f"d'entraînement, {len(dataset.val)} de validation, test historique {len(dataset.test)}, "
+        f"test récent {len(dataset.recent)}"
     )
     if not len(dataset.recent):
         print("  pas de test récent : le modèle ne pourra pas être accepté (voir tag-suggest-collect)")
@@ -157,6 +173,7 @@ def _run(args: argparse.Namespace) -> None:
         published_dir=published_dir,
         candidates_dir=args.work_dir / CANDIDATES_DIRNAME,
         memory_limit_mb=args.memory_limit_mb,
+        n_jobs=args.jobs,
     )
     outcome = replace(
         outcome, forced=args.force and not outcome.decision.accepted

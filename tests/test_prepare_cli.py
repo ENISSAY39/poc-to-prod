@@ -14,13 +14,15 @@ from tag_suggest import prepare
 from tag_suggest.cli import prepare as prepare_cli
 from tag_suggest.models.artifact import write_manifest
 
-MANIFEST_VOCABULARY = ["java", "python", "c#"]  # ordre volontairement différent du comptage des tags
 HISTORICAL = [1002, 1005, 1007]
 
 
 @pytest.fixture
 def sources(tmp_path):
-    """Un CSV du lab 1 (20 posts), un fichier de l'enseignant (6 posts) et un artefact de référence."""
+    """Un CSV du lab 1 (20 posts), un fichier de l'enseignant (6 posts) et un artefact de référence.
+
+    L'artefact de référence ne connaît que `c#` : le vocabulaire du dataset n'en dépend pas (ADR-0017).
+    """
     tags = ["python"] * 12 + ["java"] * 5 + ["c#"] * 3  # python 12, java 5, c# 3
     rows = [f"{1001 + i},{tag},1,0,Lab one title {1001 + i}" for i, tag in enumerate(tags)]
     lab1 = write_lab1(tmp_path / "posts.csv", rows)
@@ -29,7 +31,7 @@ def sources(tmp_path):
         [f"Teacher title {i};python;;;;" for i in range(5)] + ["Lab one title 1003;java;;;;"],  # un doublon
     )
     reference = tmp_path / "reference"
-    write_manifest(reference, "classic", MANIFEST_VOCABULARY, [])
+    write_manifest(reference, "classic", ["c#"], [])
     (reference / "test_post_ids.json").write_text(json.dumps(HISTORICAL), encoding="utf-8")
     return {
         "lab1": lab1,
@@ -42,8 +44,11 @@ def sources(tmp_path):
     }
 
 
-def run(sources, *extra, teacher=True):
-    """Lance la commande ; `teacher=False` ne passe pas `--teacher-csv` (le chemin par défaut s'applique)."""
+def run(sources, *extra, teacher=True, min_tag_examples=1):
+    """Lance la commande ; `teacher=False` ne passe pas `--teacher-csv` (le chemin par défaut s'applique).
+
+    Le seuil d'exemples par tag est d'un : les jeux d'essai sont trop petits pour celui par défaut.
+    """
     prepare_cli.main(
         [
             "--lab1-csv", str(sources["lab1"]),
@@ -52,6 +57,7 @@ def run(sources, *extra, teacher=True):
             "--output", str(sources["output"]),
             "--api-cache", str(sources["cache"]),
             "--recent-test", str(sources["recent"]),
+            "--min-tag-examples", str(min_tag_examples),
             *extra,
         ]
     )  # fmt: skip
@@ -61,7 +67,7 @@ def run(sources, *extra, teacher=True):
 def test_prepares_the_dataset_from_both_sources_and_the_reference_artifact(sources, capsys):
     dataset = run(sources)
 
-    assert dataset.vocabulary == MANIFEST_VOCABULARY  # celui du modèle publié, pas un recomptage
+    assert dataset.vocabulary == ["python", "java", "c#"]  # des données, du plus au moins fréquent
     assert sorted(dataset.test["post_id"]) == HISTORICAL
     rest = pd.concat([dataset.train, dataset.val])
     assert set(rest["source"]) == {"lab1", "teacher"}
@@ -79,12 +85,39 @@ def test_the_seed_is_an_option(sources):
     assert first.revision != other.revision
 
 
-def test_without_manifest_the_vocabulary_is_recomputed_from_the_lab1_csv(sources):
+def test_the_reference_artifact_only_gives_the_historical_test(sources):
     (sources["reference"] / "manifest.json").unlink()
 
     dataset = run(sources)
 
-    assert dataset.vocabulary == ["python", "java", "c#"]  # du plus au moins fréquent
+    assert dataset.vocabulary == ["python", "java", "c#"]
+
+
+def test_the_vocabulary_threshold_and_the_excluded_tags_are_options(sources, capsys):
+    dataset = run(sources, "--exclude-tags", "c#", min_tag_examples=4)
+
+    assert dataset.vocabulary == ["python", "java"]
+    assert (dataset.min_tag_examples, dataset.excluded_tags) == (4, ["c#"])
+    out = capsys.readouterr().out
+    assert "2 tags au vocabulaire (au moins 4 posts" in out and "tags exclus : c#" in out
+
+
+def test_the_default_vocabulary_threshold_is_10_examples(sources, capsys):
+    prepare_cli.main(
+        [
+            "--lab1-csv", str(sources["lab1"]),
+            "--teacher-csv", str(sources["teacher"]),
+            "--reference", str(sources["reference"]),
+            "--api-cache", str(sources["cache"]),
+            "--recent-test", str(sources["recent"]),
+            "--output", str(sources["output"]),
+        ]
+    )  # fmt: skip
+
+    dataset = prepare.read_dataset(sources["output"])
+    # « java » (5 posts) et « c# » (3) restent sous le seuil.
+    assert (dataset.min_tag_examples, dataset.vocabulary) == (10, ["python"])
+    assert "au moins 10 posts" in capsys.readouterr().out
 
 
 def test_without_the_historical_test_ids_the_command_says_how_to_get_them(sources):
@@ -165,11 +198,11 @@ def test_the_api_posts_join_the_training_and_the_recent_test_is_a_part_of_its_ow
         *RECENT,  # les posts du test récent sont aussi dans le cache : ils n'y sont qu'une fois
         api_post(9100, "An api title for training", ["java"]),
         api_post(9101, "Teacher title 2", ["python"]),  # même titre qu'un post de l'enseignant
-        api_post(9102, "Only a tag out of the vocabulary", ["rust"]),
+        api_post(9102, "Only a tag too rare for the vocabulary", ["rust"]),
     ]
     write_api_sources(sources, cached, RECENT)
 
-    dataset = run(sources)
+    dataset = run(sources, min_tag_examples=2)
 
     assert sorted(dataset.recent["post_id"]) == [9001, 9002]
     assert set(dataset.recent["source"]) == {"api"}
@@ -205,12 +238,24 @@ def test_without_collection_the_dataset_has_no_recent_test_and_says_how_to_get_o
     assert "tag-suggest-collect" in capsys.readouterr().out
 
 
-def test_a_recent_test_post_without_tag_of_the_vocabulary_stops_the_preparation(sources):
+def test_recent_test_posts_without_tag_of_the_vocabulary_are_dropped_and_counted(sources, capsys):
+    recent = [api_post(9001, "Out of vocabulary", ["rust"]), api_post(9002, "A python one", ["python"])]
+    write_api_sources(sources, [], recent)
+
+    dataset = run(sources, min_tag_examples=2)
+
+    assert dataset.recent["post_id"].tolist() == [9002]
+    assert "test récent : 1 posts" in (out := capsys.readouterr().out)
+    assert "1 sans tag du vocabulaire" in out
+
+
+def test_a_recent_test_whose_posts_are_all_dropped_is_said(sources, capsys):
     write_api_sources(sources, [], [api_post(9001, "Out of vocabulary", ["rust"])])
 
-    with pytest.raises(SystemExit, match="test récent"):
-        run(sources)
-    assert not sources["output"].exists()
+    dataset = run(sources, min_tag_examples=2)
+
+    assert dataset.recent.empty
+    assert "aucun des 1 posts" in capsys.readouterr().out
 
 
 def test_a_damaged_recent_test_stops_the_preparation(sources):

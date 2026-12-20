@@ -41,9 +41,9 @@ def trained(tmp_path_factory):
         frame = pd.DataFrame(rows, columns=prepare.COLUMNS)
         dataset = prepare.prepare_dataset(
             frame,
-            VOCABULARY,
             [row[0] for row in historical],
             recent_test_ids=[row[0] for row in recent] if name == "with-recent" else [],
+            min_tag_examples=1,
         )
         training.train_and_save("classic", dataset, root / name / "classic", seed=dataset.seed)
     return root

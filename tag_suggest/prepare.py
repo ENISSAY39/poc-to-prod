@@ -1,8 +1,12 @@
-"""Préparation du dataset de réentraînement (ADR-0016) : sources -> format commun -> dataset.
+"""Préparation du dataset de réentraînement (ADR-0016, ADR-0017) : sources -> format commun -> dataset.
 
 Ce module ne dépend d'aucun modèle (ni torch ni scikit-learn) : il lit les sources, les ramène
-à un format commun, dédoublonne, restreint au vocabulaire, retire le test historique du reste
-et découpe en entraînement et validation.
+à un format commun, met les test sets à part, dédoublonne, découpe en entraînement et validation,
+puis en tire le vocabulaire de tags et y restreint chaque partie.
+
+Le vocabulaire vient des données, et non du modèle publié (ADR-0017) : ce sont tous les tags qui ont
+au moins `min_tag_examples` posts d'entraînement, sauf les tags exclus (des catégories de question,
+pas des technologies).
 
 Format commun : un post par ligne, colonnes `post_id` (entier), `date` (ISO 8601 ou absente),
 `title`, `tags` (liste) et `source` (`lab1`, `teacher`, `api` : l'API Stack Exchange).
@@ -40,11 +44,16 @@ PART_FILES = {
 MANIFEST_FILE = "dataset.json"
 # Version 2 : ajoute le test récent (toujours écrit, vide si la collecte n'a pas eu lieu). Un dataset
 # de version 1, préparé avant, reste lisible : sans test récent, avec la même révision qu'avant.
-FORMAT_VERSION = 2
-PARTS_BY_VERSION = {1: ("train", "val", "test"), 2: tuple(PART_FILES)}
+# Version 3 : mêmes fichiers, vocabulaire tiré des données (`min_tag_examples`, `excluded_tags`).
+# Les versions 1 et 2 (vocabulaire imposé de 50 tags) restent lisibles.
+FORMAT_VERSION = 3
+PARTS_BY_VERSION = {1: ("train", "val", "test"), 2: tuple(PART_FILES), 3: tuple(PART_FILES)}
 
 
-DEFAULT_VAL_FRACTION = 0.1  # part de la validation dans ce qui reste une fois le test historique retiré
+DEFAULT_VAL_FRACTION = 0.1  # part de la validation dans ce qui reste une fois les tests retirés
+DEFAULT_MIN_TAG_EXAMPLES = 10  # posts d'entraînement qu'un tag doit avoir pour entrer au vocabulaire
+# Des types de question (ouvertes, ajoutés par Stack Overflow en 2025), pas des technologies.
+DEFAULT_EXCLUDED_TAGS = ("advice", "best-practices", "tooling-recommendation")
 
 
 class PrepareError(Exception):
@@ -57,13 +66,16 @@ class PreparedDataset(data.Dataset):
 
     `recent` est le test récent figé (vide pour un dataset préparé sans collecte). `seed` est la
     graine du découpage entraînement / validation. `report` compte ce que la préparation a lu et
-    écarté (aucun contenu de post).
+    écarté (aucun contenu de post). `min_tag_examples` est le seuil dont vient le vocabulaire,
+    `None` pour un dataset de version 1 ou 2 (vocabulaire imposé).
     """
 
     seed: int
     report: dict
     revision: str  # empreinte du contenu (`sha256:...`), notée dans le manifeste des artefacts
     recent: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=COLUMNS))
+    min_tag_examples: int | None = None
+    excluded_tags: list[str] = field(default_factory=list)
 
 
 def normalize_title(title: str) -> str:
@@ -161,64 +173,100 @@ def read_recent_test(path: str | Path) -> pd.DataFrame:
 
 def prepare_dataset(
     posts: pd.DataFrame,
-    vocabulary: Sequence[str],
     historical_test_ids: Collection[int],
+    *,
     seed: int = data.DEFAULT_SEED,
     val_fraction: float = DEFAULT_VAL_FRACTION,
     recent_test_ids: Collection[int] = (),
+    min_tag_examples: int = DEFAULT_MIN_TAG_EXAMPLES,
+    excluded_tags: Collection[str] = DEFAULT_EXCLUDED_TAGS,
 ) -> PreparedDataset:
     """Prépare le dataset à partir de posts au format commun (toutes sources concaténées).
 
-    Les tags hors vocabulaire sont retirés et les posts qui n'en gardent aucun sont exclus. Le
-    test historique est formé exactement des posts de `historical_test_ids`, le test récent de ceux
+    Le test historique est formé exactement des posts de `historical_test_ids`, le test récent de ceux
     de `recent_test_ids` (le premier exemplaire d'un identifiant gagne). Le reste est dédoublonné
     (par identifiant, puis par titre normalisé, le premier gagne ; un post qui reprend l'identifiant
     ou le titre d'un post d'un test set est retiré : le test set garde le sien, quelle que soit sa
     source) puis découpé en entraînement et validation, de façon reproductible à graine fixée.
+
+    Le vocabulaire est ensuite tiré de l'entraînement : les tags qui y ont au moins `min_tag_examples`
+    posts, sans ceux de `excluded_tags`. Chaque partie, tests compris, est restreinte à ce
+    vocabulaire ; les posts qui n'y gardent aucun tag sont exclus. Un post du test historique ne peut
+    pas l'être (c'est une erreur : le test doit rester le même d'un réentraînement à l'autre).
     """
-    vocabulary = list(vocabulary)
-    restricted = data.restrict_to_vocabulary(posts, vocabulary)
+    if min_tag_examples < 1:
+        raise PrepareError(f"le seuil d'exemples par tag doit valoir au moins 1 (reçu {min_tag_examples})")
+    excluded = set(excluded_tags)
+    posts = posts.assign(
+        tags=[list(dict.fromkeys(tag for tag in tags if tag not in excluded)) for tags in posts["tags"]]
+    )
 
-    historical, in_historical = _pick(restricted, historical_test_ids, "historique")
-    recent, in_recent = _pick(restricted, recent_test_ids, "récent")
+    historical, in_historical = _pick(posts, historical_test_ids, "historique")
+    recent, in_recent = _pick(posts, recent_test_ids, "récent")
 
-    rest = restricted[~in_historical & ~in_recent]
+    rest = posts[~in_historical & ~in_recent]
     n_rest = len(rest)
     titles = rest["title"].map(normalize_title)
     test_titles = set(historical["title"].map(normalize_title)) | set(recent["title"].map(normalize_title))
     keep = ~rest["post_id"].duplicated() & ~titles.duplicated() & ~titles.isin(test_titles)
     rest = rest[keep].sort_values("post_id").reset_index(drop=True)
+    n_duplicates = n_rest - len(rest)
 
     order = np.random.default_rng(seed).permutation(len(rest))
     n_val = int(len(rest) * val_fraction)
     val = rest.iloc[order[:n_val]].reset_index(drop=True)
     train = rest.iloc[order[n_val:]].reset_index(drop=True)
 
-    parts = {"train": train, "val": val, "test": historical, "recent": recent}
+    vocabulary = data.frequent_tags(train, min_tag_examples)
+    if not vocabulary:
+        raise PrepareError(
+            f"aucun tag n'a {min_tag_examples} posts d'entraînement : collectez plus de posts ou baissez "
+            "le seuil (--min-tag-examples)"
+        )
+    kept_historical = data.restrict_to_vocabulary(historical, vocabulary)
+    if len(kept_historical) < len(historical):
+        lost = sorted(set(historical["post_id"]) - set(kept_historical["post_id"]))
+        raise PrepareError(
+            f"{len(lost)} post(s) du test historique n'ont aucun tag du vocabulaire, par exemple "
+            f"{[int(post_id) for post_id in lost[:5]]} : baissez le seuil (--min-tag-examples)"
+        )
+    kept_recent = data.restrict_to_vocabulary(recent, vocabulary)
+    usable = len(data.restrict_to_vocabulary(posts, vocabulary))
+
+    parts = {
+        "train": data.restrict_to_vocabulary(train, vocabulary),
+        "val": data.restrict_to_vocabulary(val, vocabulary),
+        "test": kept_historical,
+        "recent": kept_recent,
+    }
     return PreparedDataset(
         **parts,
         vocabulary=vocabulary,
-        coverage=len(restricted) / len(posts) if len(posts) else 0.0,
+        coverage=usable / len(posts) if len(posts) else 0.0,
         seed=seed,
         report={
             "read": len(posts),
-            "without_vocabulary_tag": len(posts) - len(restricted),
-            "duplicates": n_rest - len(rest),
+            "without_vocabulary_tag": len(posts) - usable,
+            "duplicates": n_duplicates,
+            "distinct_tags": len({tag for tags in train["tags"] for tag in tags}),
+            "recent_without_vocabulary_tag": len(recent) - len(kept_recent),
         },
         revision=_revision({name: _serialize(part) for name, part in parts.items()}, vocabulary),
+        min_tag_examples=min_tag_examples,
+        excluded_tags=sorted(excluded),
     )
 
 
-def _pick(restricted: pd.DataFrame, ids: Collection[int], name: str) -> tuple[pd.DataFrame, pd.Series]:
-    """Les posts d'un test set (exactement `ids`) et le masque de leurs exemplaires dans `restricted`."""
+def _pick(posts: pd.DataFrame, ids: Collection[int], name: str) -> tuple[pd.DataFrame, pd.Series]:
+    """Les posts d'un test set (exactement `ids`) et le masque de leurs exemplaires dans `posts`."""
     wanted = {int(post_id) for post_id in ids}
-    mask = restricted["post_id"].isin(wanted)
-    picked = restricted[mask].drop_duplicates("post_id").sort_values("post_id").reset_index(drop=True)
+    mask = posts["post_id"].isin(wanted)
+    picked = posts[mask].drop_duplicates("post_id").sort_values("post_id").reset_index(drop=True)
     missing = wanted - set(picked["post_id"])
     if missing:
         raise PrepareError(
-            f"{len(missing)} post(s) du test {name} sont introuvables parmi les sources "
-            f"(ou sans tag du vocabulaire), par exemple {sorted(missing)[:5]}"
+            f"{len(missing)} post(s) du test {name} sont introuvables parmi les sources, "
+            f"par exemple {sorted(missing)[:5]}"
         )
     return picked, mask
 
@@ -263,6 +311,8 @@ def write_dataset(dataset: PreparedDataset, directory: str | Path) -> Path:
         "format_version": FORMAT_VERSION,
         "revision": dataset.revision,
         "vocabulary": dataset.vocabulary,
+        "min_tag_examples": dataset.min_tag_examples,
+        "excluded_tags": dataset.excluded_tags,
         "seed": dataset.seed,
         "coverage": dataset.coverage,
         "counts": {name: len(getattr(dataset, name)) for name in PART_FILES},
@@ -286,6 +336,7 @@ def read_dataset(directory: str | Path) -> PreparedDataset:
                 f"(ce code lit les versions {', '.join(map(str, PARTS_BY_VERSION))})"
             )
         serialized = {name: (directory / PART_FILES[name]).read_bytes() for name in PARTS_BY_VERSION[version]}
+        rule = (manifest["min_tag_examples"], manifest["excluded_tags"]) if version >= 3 else (None, [])
     except FileNotFoundError as error:
         raise PrepareError(
             f"{error.filename} est absent : {directory} n'est pas un dataset préparé "
@@ -313,4 +364,6 @@ def read_dataset(directory: str | Path) -> PreparedDataset:
         seed=manifest["seed"],
         report=manifest["report"],
         revision=manifest["revision"],
+        min_tag_examples=rule[0],
+        excluded_tags=rule[1],
     )
