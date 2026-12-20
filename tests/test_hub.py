@@ -261,11 +261,10 @@ def test_an_unusable_dataset_field_is_an_explicit_error_for_the_dataset_only(tmp
         hub.read_dataset_pin(pin_file)
 
 
-def test_the_versioned_pin_file_names_the_dataset_repo_and_pins_no_dataset_yet():
+def test_the_versioned_pin_file_names_a_dataset_repo():
     pin = hub.read_dataset_pin()
 
-    assert "/" in pin.repo_id
-    assert pin.revision is None  # épinglé à la main au ticket #24, après la première publication
+    assert "/" in pin.repo_id  # la révision change à chaque publication : on ne la teste pas
 
 
 def test_pinning_the_weights_keeps_the_dataset_fields(tmp_path):
