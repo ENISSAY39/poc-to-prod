@@ -1,6 +1,6 @@
-"""Un BERT minuscule, initialisé au hasard, avec un tokenizer construit localement.
+"""Un BERT et un DistilBERT minuscules, initialisés au hasard, avec un tokenizer construit localement.
 
-Aucun téléchargement, aucun GPU : partagé par les tests du chargeur et des checkpoints.
+Aucun téléchargement, aucun GPU : partagés par les tests du chargeur, des checkpoints et de l'export.
 """
 
 from __future__ import annotations
@@ -16,11 +16,8 @@ WORDS = [
 
 def save_tiny_bert(directory: Path, vocabulary: list[str]) -> None:
     """Écrit dans `directory` un modèle de classification minuscule et son tokenizer (save_pretrained)."""
-    from transformers import BertConfig, BertForSequenceClassification, BertTokenizer
+    from transformers import BertConfig, BertForSequenceClassification
 
-    directory.mkdir(parents=True, exist_ok=True)
-    vocab_file = directory.parent / f"{directory.name}-vocab.txt"
-    vocab_file.write_text("\n".join(WORDS), encoding="utf-8")
     config = BertConfig(
         vocab_size=len(WORDS),
         hidden_size=16,
@@ -32,4 +29,23 @@ def save_tiny_bert(directory: Path, vocabulary: list[str]) -> None:
         problem_type="multi_label_classification",
     )
     BertForSequenceClassification(config).save_pretrained(directory)
+    _save_tokenizer(directory)
+
+
+def save_tiny_distilbert(directory: Path) -> None:
+    """Écrit dans `directory` un DistilBERT minuscule pré-entraîné « comme le vrai » : modèle de langue
+    masqué, donc sans tête de classification, qui est neuve à chaque entraînement.
+    """
+    from transformers import DistilBertConfig, DistilBertForMaskedLM
+
+    config = DistilBertConfig(vocab_size=len(WORDS), dim=16, n_layers=2, n_heads=2, hidden_dim=32)
+    DistilBertForMaskedLM(config).save_pretrained(directory)
+    _save_tokenizer(directory)
+
+
+def _save_tokenizer(directory: Path) -> None:
+    from transformers import BertTokenizer  # le tokenizer de distilbert-base-uncased est celui de BERT
+
+    vocab_file = directory.parent / f"{directory.name}-vocab.txt"
+    vocab_file.write_text("\n".join(WORDS), encoding="utf-8")
     BertTokenizer(str(vocab_file)).save_pretrained(directory)

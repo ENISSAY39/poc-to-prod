@@ -7,8 +7,11 @@ nos commandes leur demandent, pas ce que le Hub répond.
 import json
 
 import pytest
+from retrain_support import WEIGHTS_REVISION
+from tiny_onnx import save_tiny_onnx
 
 from tag_suggest import hub
+from tag_suggest.models import load_artifact
 
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 
@@ -327,3 +330,26 @@ def test_publishing_the_weights_with_pin_keeps_the_dataset_fields(tmp_path, uplo
 
     assert hub.pinned_revision(pin_file) == REVISION
     assert hub.read_dataset_pin(pin_file) == hub.DatasetPin("someone/data", DATASET_REVISION)
+
+
+# --- un modèle remplacé par un autre type ne laisse pas d'anciens fichiers ---------------------
+
+
+def test_publishing_an_onnx_bert_removes_the_old_weights_and_nothing_else(tmp_path, hub_fake):
+    for path in ("bert/model.safetensors", "bert/config.json", "bert/sub/old.txt", "classic/model.joblib"):
+        target = hub_fake.published / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"old")
+    (hub_fake.published / "README.md").write_bytes(b"card")
+    save_tiny_onnx(tmp_path / "artifacts" / "bert")
+    pin_file = write_pin(tmp_path / "models.lock.json", revision=WEIGHTS_REVISION)
+
+    hub.publish("bert", tmp_path / "artifacts", pin_file, pin=True)
+
+    onnx_files = {"bert/manifest.json", "bert/model.onnx", "bert/tokenizer.json"}
+    assert set(hub_fake.tree) == {"README.md", "classic/model.joblib"} | onnx_files
+
+    # Et le téléchargement habituel suffit : ce qu'il ramène se charge et suggère.
+    dest = hub.download(tmp_path / "downloaded", pin_file, models=["bert"])
+    assert {p.name for p in (dest / "bert").iterdir()} == {"manifest.json", "model.onnx", "tokenizer.json"}
+    assert load_artifact(dest / "bert").suggest(["snake"], 1)[0][0][0] == "python"

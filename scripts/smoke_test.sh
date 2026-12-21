@@ -91,4 +91,19 @@ else
     echo "   le modèle servi ne connaît pas typescript : non vérifié"
 fi
 
+# BERT n'est servi que si TAG_SUGGEST_MODELS le permet. Ses tags dépendent de la version publiée (torch
+# ou ONNX, 50 tags ou vocabulaire élargi) : on vérifie seulement qu'il en suggère trois.
+echo "== BERT"
+if grep -q '"bert":' <<<"$models"; then
+    answer="$(curl -fsS -X POST "${BASE}/api/suggestions" \
+        -H "Content-Type: application/json" \
+        -d '{"title": "How to declare a variable in python", "model": "bert", "k": 3}')" \
+        || fail "POST /api/suggestions avec bert a échoué"
+    echo "   $answer"
+    tags="$(grep -o '"tag":' <<<"$answer" | wc -l || true)"
+    [ "$tags" -eq 3 ] || fail "bert a suggéré ${tags} tags au lieu de 3"
+else
+    echo "   bert n'est pas servi : non vérifié"
+fi
+
 echo "== OK"

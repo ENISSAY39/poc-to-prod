@@ -1,16 +1,23 @@
-"""Modèle BERT : fine-tuning complet de bert-base-uncased avec une tête multi-label
+"""Modèle BERT : fine-tuning complet d'un encodeur pré-entraîné avec une tête multi-label
 (sigmoïde + BCE). Voir docs/adr/0002-modele-bert-fine-tune.md.
+
+Deux réglages, un même code. Celui du lab 1 (ADR-0002) : `bert-base-uncased`, 50 tags, servi par torch.
+Celui du réentraînement (`for_retraining`, ticket #31) : `distilbert-base-uncased`, plus d'un millier de
+tags, entraîné sur CPU en quelques heures puis exporté en ONNX int8 (`save_onnx`) pour être servi sans torch.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+import math
+from collections import Counter
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
+from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader, TensorDataset
 from transformers import (
     AutoModelForSequenceClassification,
@@ -52,6 +59,64 @@ class Hyperparameters:
     batch_size: int = BATCH_SIZE
     max_epochs: int = MAX_EPOCHS
     warmup_ratio: float = WARMUP_RATIO
+    # Paquets de titres de longueur proche, chacun complété à son plus long titre (et non au plus long de
+    # tous) : c'est l'essentiel du temps d'entraînement sur CPU.
+    group_by_length: bool = False
+    # Départ de la tête : le biais de chaque tag donne sa fréquence, et les poids sont réduits. Avec
+    # beaucoup de tags rares, les premières étapes ne servent plus à apprendre que presque tout est absent.
+    init_head_from_frequencies: bool = False
+
+
+RETRAINING_HYPERPARAMETERS = Hyperparameters(
+    pretrained="distilbert-base-uncased",
+    encoder_learning_rate=5e-5,
+    max_epochs=6,
+    group_by_length=True,
+    init_head_from_frequencies=True,
+)
+# Réglages arrivés après les premiers checkpoints : absents de la configuration quand ils ne servent pas,
+# pour qu'un checkpoint plus ancien puisse encore être repris.
+LATER_SETTINGS = ("group_by_length", "init_head_from_frequencies")
+
+LENGTH_BLOCK = 50  # paquets par bloc de titres triés par longueur
+MIN_FREQUENCY = 1e-6  # borne la fréquence d'un tag, dont le logit serait infini à 0 ou à 1
+HEAD_WEIGHT_SCALE = 0.1
+
+
+def length_grouped_batches(
+    lengths: Sequence[int], batch_size: int, generator: torch.Generator
+) -> list[list[int]]:
+    """Les paquets d'une epoch : des listes d'indices de titres de longueur proche.
+
+    Les titres sont mélangés, puis triés par longueur à l'intérieur de gros blocs, et les paquets
+    obtenus sont mélangés à leur tour. Tout l'aléa vient de `generator` : son état suffit pour
+    reprendre un entraînement à l'identique (ADR-0008).
+    """
+    order = torch.randperm(len(lengths), generator=generator).tolist()
+    block = batch_size * LENGTH_BLOCK
+    batches = []
+    for start in range(0, len(order), block):
+        rows = sorted(order[start : start + block], key=lengths.__getitem__)
+        batches += [rows[i : i + batch_size] for i in range(0, len(rows), batch_size)]
+    return [batches[i] for i in torch.randperm(len(batches), generator=generator).tolist()]
+
+
+class _LengthGroupedSampler:
+    """`length_grouped_batches`, retiré à chaque epoch, sous la forme attendue par `DataLoader`."""
+
+    def __init__(self, lengths: Sequence[int], batch_size: int, generator: torch.Generator):
+        self.lengths, self.batch_size, self.generator = lengths, batch_size, generator
+
+    def __len__(self) -> int:
+        return math.ceil(len(self.lengths) / self.batch_size)
+
+    def __iter__(self) -> Iterator[list[int]]:
+        return iter(length_grouped_batches(self.lengths, self.batch_size, self.generator))
+
+
+def _new_layers(model) -> list[torch.nn.Module]:
+    """Les couches de la tête, neuves : `classifier`, précédée de `pre_classifier` chez DistilBERT."""
+    return [getattr(model, name) for name in ("pre_classifier", "classifier") if hasattr(model, name)]
 
 
 class BertSuggester:
@@ -72,6 +137,11 @@ class BertSuggester:
         self._tokenizer = None
         self._model = None
 
+    @classmethod
+    def for_retraining(cls, vocabulary: Sequence[str]) -> BertSuggester:
+        """Le réglage du réentraînement : DistilBERT sur un grand vocabulaire, toujours de zéro (#31)."""
+        return cls(vocabulary, hyperparameters=RETRAINING_HYPERPARAMETERS)
+
     def _encode(self, titles: Sequence[str]) -> dict[str, torch.Tensor]:
         return self._tokenizer(
             list(titles),
@@ -89,11 +159,51 @@ class BertSuggester:
                 targets[row, index[tag]] = 1.0
         return targets
 
+    def _batches(
+        self, titles: Sequence[str], tags: Sequence[Sequence[str]], generator: torch.Generator
+    ) -> DataLoader:
+        """Les paquets d'entraînement (`input_ids`, `attention_mask`, cibles), retirés à chaque epoch."""
+        hp = self.hyperparameters
+        if not hp.group_by_length:
+            encoded = self._encode(titles)
+            return DataLoader(
+                TensorDataset(encoded["input_ids"], encoded["attention_mask"], self._targets(tags)),
+                batch_size=hp.batch_size,
+                shuffle=True,
+                generator=generator,
+            )
+
+        encoded = self._tokenizer(list(titles), truncation=True, max_length=hp.max_length)["input_ids"]
+        sequences = [torch.tensor(ids) for ids in encoded]
+
+        def collate(rows: list[int]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            chosen = [sequences[row] for row in rows]
+            input_ids = pad_sequence(chosen, batch_first=True, padding_value=self._tokenizer.pad_token_id)
+            attention_mask = pad_sequence([torch.ones_like(ids) for ids in chosen], batch_first=True)
+            # Cibles construites par paquet : pour tous les titres, la matrice prendrait des centaines de Mo.
+            return input_ids, attention_mask, self._targets([tags[row] for row in rows])
+
+        return DataLoader(
+            range(len(sequences)),
+            batch_sampler=_LengthGroupedSampler([len(ids) for ids in sequences], hp.batch_size, generator),
+            collate_fn=collate,
+            generator=generator,
+        )
+
+    @torch.no_grad()
+    def _init_head(self, train_tags: Sequence[Sequence[str]]) -> None:
+        """Fait partir le score de chaque tag de sa fréquence dans l'entraînement."""
+        counts = Counter(tag for tags in train_tags for tag in set(tags))
+        frequencies = torch.tensor([counts[tag] / len(train_tags) for tag in self.vocabulary])
+        self._model.classifier.bias.copy_(torch.logit(frequencies, eps=MIN_FREQUENCY))
+        self._model.classifier.weight.mul_(HEAD_WEIGHT_SCALE)
+
     def _training_config(self, data: Sequence, k: int) -> dict:
         """Ce qui doit être identique pour qu'une reprise donne le même entraînement."""
         fingerprint = hashlib.sha256(json.dumps(data, ensure_ascii=False).encode("utf-8")).hexdigest()
+        settings = asdict(self.hyperparameters)
         return {
-            **asdict(self.hyperparameters),
+            **{name: value for name, value in settings.items() if value or name not in LATER_SETTINGS},
             "seed": self.seed,
             "k": k,
             "vocabulary": self.vocabulary,
@@ -111,7 +221,7 @@ class BertSuggester:
         checkpoint_dir: str | Path | None = None,
         resume: bool = False,
     ) -> BertSuggester:
-        """Fine-tune BERT et garde l'epoch au meilleur F1 micro de validation.
+        """Fine-tune l'encodeur et garde l'epoch au meilleur F1 micro de validation.
 
         Avec `checkpoint_dir`, écrit à chaque epoch un checkpoint « dernier » (de quoi reprendre à
         l'identique) et, quand le F1 progresse, un checkpoint « meilleur » ; le modèle final vient
@@ -148,15 +258,12 @@ class BertSuggester:
             label2id={tag: i for i, tag in enumerate(self.vocabulary)},
         ).to(self.device)
 
-        encoded = self._encode(train_titles)
+        if hp.init_head_from_frequencies:
+            self._init_head(train_tags)
+
         loader_generator = torch.Generator().manual_seed(self.seed)
-        batches = DataLoader(
-            TensorDataset(encoded["input_ids"], encoded["attention_mask"], self._targets(train_tags)),
-            batch_size=hp.batch_size,
-            shuffle=True,
-            generator=loader_generator,
-        )
-        head = list(self._model.classifier.parameters())
+        batches = self._batches(train_titles, train_tags, loader_generator)
+        head = [p for layer in _new_layers(self._model) for p in layer.parameters()]
         head_ids = {id(p) for p in head}
         encoder = [p for p in self._model.parameters() if id(p) not in head_ids]
         optimizer = torch.optim.AdamW(
@@ -234,7 +341,11 @@ class BertSuggester:
         suggestions: list[Suggestion] = []
         for start in range(0, len(titles), BATCH_SIZE):
             encoded = self._encode(titles[start : start + BATCH_SIZE]).to(self.device)
-            scores = torch.sigmoid(self._model(**encoded).logits)
+            # Pas de `token_type_ids` : BERT les met à zéro lui-même, DistilBERT n'en a pas.
+            logits = self._model(
+                input_ids=encoded["input_ids"], attention_mask=encoded["attention_mask"]
+            ).logits
+            scores = torch.sigmoid(logits)
             top = scores.topk(k, dim=1)
             for values, indices in zip(top.values.tolist(), top.indices.tolist()):
                 suggestions.append([(self.vocabulary[j], v) for j, v in zip(indices, values)])
@@ -256,6 +367,24 @@ class BertSuggester:
         self._model.save_pretrained(directory)
         self._tokenizer.save_pretrained(directory)
         write_manifest(directory, "bert", self.vocabulary, LIBRARIES, data_revision=data_revision)
+
+    def save_onnx(self, directory: str | Path, data_revision: str | None = None) -> None:
+        """Écrit l'artefact `bert-onnx` (int8, servi sans torch), sans modifier ce modèle.
+
+        Le modèle servi donne des scores un peu différents de `suggest` : évaluez l'artefact relu.
+        """
+        if self._model is None:
+            raise RuntimeError("le modèle n'est pas entraîné")
+        from tag_suggest.models.onnx_export import export_onnx  # onnx ne sert qu'ici
+
+        export_onnx(
+            self._model,
+            self._tokenizer,
+            self.vocabulary,
+            self.hyperparameters.max_length,
+            directory,
+            data_revision=data_revision,
+        )
 
     @classmethod
     def load(cls, directory: str | Path, vocabulary: Sequence[str]) -> BertSuggester:

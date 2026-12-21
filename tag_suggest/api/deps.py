@@ -7,6 +7,7 @@ suggesteurs. Le chargement réel (`load_registry`) n'est lancé qu'au démarrage
 import json
 import logging
 import os
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,9 +68,9 @@ def chunk_size_from_env() -> int:
 def served_models_from_env() -> tuple[str, ...]:
     """Modèles servis : `TAG_SUGGEST_MODELS` (noms séparés par des virgules), sinon les deux.
 
-    Sur une machine de 512 Mo, `classic` seul évite de charger BERT et torch (ADR-0014). Un nom
-    inconnu ou une liste vide est une erreur : le service refuse de démarrer plutôt que de
-    charger, par défaut, plus de modèles que la machine n'en tient.
+    Sur une machine de 512 Mo, `classic` seul évite de charger BERT, et torch si son artefact n'est
+    pas en ONNX (ADR-0014). Un nom inconnu ou une liste vide est une erreur : le service refuse de
+    démarrer plutôt que de charger, par défaut, plus de modèles que la machine n'en tient.
     """
     raw = os.environ.get(SERVED_MODELS_ENV)
     if raw is None:
@@ -107,12 +108,45 @@ class ModelUnavailable(Exception):
     """Le modèle demandé n'est pas chargé."""
 
 
+class TurnLock:
+    """Verrou qui sert les fils dans leur ordre d'arrivée.
+
+    Un `threading.Lock` ne le garantit pas : le fil d'un gros batch, qui relâche puis reprend le verrou
+    aussitôt, passerait presque toujours devant ceux qui attendent.
+    """
+
+    def __init__(self):
+        self._condition = threading.Condition()
+        self._next_ticket = 0
+        self._serving = 0  # ticket du fil qui a le verrou, ou du prochain à l'avoir
+
+    @property
+    def waiting(self) -> int:
+        """Nombre de fils qui attendent leur tour."""
+        with self._condition:
+            return max(self._next_ticket - self._serving - 1, 0)
+
+    def __enter__(self) -> None:
+        with self._condition:
+            ticket = self._next_ticket
+            self._next_ticket += 1
+            self._condition.wait_for(lambda: self._serving == ticket)
+
+    def __exit__(self, *exception) -> None:
+        with self._condition:
+            self._serving += 1
+            self._condition.notify_all()
+
+
 class ModelRegistry:
     """Les modèles chargés, par nom, et ceux qui doivent l'être (`served`) pour que le service soit prêt."""
 
     def __init__(self, models: dict[str, LoadedModel] | None = None, served: Sequence[str] = MODEL_NAMES):
         self.models = dict(models or {})
         self.served = tuple(served)
+        # Un seul verrou pour tous les modèles : les routes tournent dans un pool de fils, et deux
+        # inférences simultanées, même sur deux modèles, additionneraient leurs pics de mémoire.
+        self.inference_lock = TurnLock()
 
     @property
     def missing(self) -> list[str]:
@@ -134,13 +168,15 @@ class ModelRegistry:
         """Une suggestion par titre : au plus k tags, par score décroissant, sans ceux sous le seuil.
 
         Les titres sont passés au suggesteur par chunks de `chunk_size` (tous d'un coup si None),
-        pour borner la mémoire d'un gros batch.
+        pour borner la mémoire d'un gros batch. Une seule inférence à la fois dans le processus ; le
+        verrou est rendu entre deux chunks, pour qu'un titre seul n'attende pas la fin d'un batch.
         """
         suggester = self.get(name).suggester
         size = chunk_size or max(len(titles), 1)
         suggestions = []
         for start in range(0, len(titles), size):
-            suggestions.extend(suggester.suggest(titles[start : start + size], k))
+            with self.inference_lock:
+                suggestions.extend(suggester.suggest(titles[start : start + size], k))
         return [
             [
                 TagScore(tag=tag, score=score)
@@ -162,7 +198,7 @@ def load_registry(
 ) -> ModelRegistry:
     """Charge les artefacts `<artifacts_dir>/<model>/`. Un modèle qui échoue est journalisé et
     absent du registre : la route de santé répond alors 503."""
-    from tag_suggest.models import load_artifact  # import paresseux : tire torch pour BERT
+    from tag_suggest.models import load_artifact  # import paresseux : tire scikit-learn, onnxruntime, torch
 
     models = {}
     for name in model_names:

@@ -4,7 +4,8 @@
 
 Par défaut, le CSV du lab 1 est découpé au hasard (80/10/10). Avec `--dataset`, l'entraînement
 et la validation viennent d'un dataset préparé par `tag-suggest-prepare` (ADR-0016) et le test
-est le test historique figé ; la révision des données est notée dans l'artefact.
+est le test historique figé ; la révision des données est notée dans l'artefact. BERT y prend le
+réglage du réentraînement (DistilBERT) et donne un artefact ONNX int8, servi sans torch.
 
 Le modèle BERT écrit des checkpoints à chaque epoch dans checkpoints/bert/ ; `--resume` reprend
 un entraînement interrompu depuis le dernier (ADR-0008).
@@ -17,7 +18,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from tag_suggest import data, prepare, training
-from tag_suggest.models import MODEL_NAMES
+from tag_suggest.models import MODEL_NAMES, ArtifactError
 from tag_suggest.models.checkpoints import CheckpointError
 from tag_suggest.paths import ARTIFACTS_DIR, CHECKPOINTS_DIR
 
@@ -95,7 +96,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             checkpoints_dir=args.checkpoints_dir,
             resume=args.resume,
         )
-    except CheckpointError as error:
+    except (ArtifactError, CheckpointError) as error:
         raise SystemExit(f"Erreur : {error}") from None
 
     for name, value in trained.results.items():

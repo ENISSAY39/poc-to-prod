@@ -176,8 +176,10 @@ def publish(
     """Envoie l'artefact local de `model` dans son dossier du repo modèle ; renvoie la révision.
 
     L'artefact est d'abord ouvert avec le chargeur commun : un artefact invalide n'est pas
-    publié. Le token est celui de l'utilisateur (`HF_TOKEN` ou `hf auth login`). Avec `pin`,
-    la révision obtenue est écrite dans le fichier d'épinglage.
+    publié. Le dossier du modèle est remplacé en entier : sans cela, un BERT en ONNX publié par-dessus
+    l'ancien garderait `model.safetensors` (438 Mo) dans le repo et dans l'image. Le token est celui de
+    l'utilisateur (`HF_TOKEN` ou `hf auth login`). Avec `pin`, la révision obtenue est écrite dans le
+    fichier d'épinglage.
     """
     directory = Path(artifacts_dir) / model
     if not directory.is_dir():
@@ -195,6 +197,7 @@ def publish(
         repo_type="model",
         commit_message=f"Publish the {model} artifact",
         ignore_patterns=["__pycache__/*", ".cache/*"],
+        delete_patterns=["*"],  # relatif à `path_in_repo` : seul le dossier de ce modèle est vidé
     )
     revision = commit.oid
     if pin:

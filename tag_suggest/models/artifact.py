@@ -3,7 +3,8 @@
 Un artefact est un dossier qui contient un manifeste (`manifest.json`) et les fichiers du
 modèle. `load_artifact` lit le manifeste et choisit le suggesteur d'après son type. Les
 bibliothèques lourdes (torch, transformers) ne sont importées que pour le type qui en a
-besoin.
+besoin. Le modèle public `bert` a deux types possibles : `bert` (torch, `save_pretrained`) et
+`bert-onnx` (ONNX int8, servi sans torch).
 """
 
 from __future__ import annotations
@@ -169,13 +170,21 @@ def _load_bert(directory: Path, manifest: Manifest) -> Suggester:
     return BertSuggester.load(directory, manifest.vocabulary)
 
 
+def _load_bert_onnx(directory: Path, manifest: Manifest) -> Suggester:
+    # Ni torch ni transformers ici. L'empreinte du vocabulaire est dans le fichier ONNX lui-même : c'est
+    # donc `OnnxBertSuggester.load` qui vérifie tout, en n'ouvrant le modèle qu'une fois.
+    from tag_suggest.models.onnx_bert import OnnxBertSuggester
+
+    return OnnxBertSuggester.load(directory, manifest.vocabulary)
+
+
 def _minor(version: str) -> str:
     """`1.9.1` -> `1.9`."""
     return ".".join(version.split(".")[:2])
 
 
 # Type de modèle -> fonction de chargement. Chacune importe ses bibliothèques à l'appel.
-LOADERS = {"classic": _load_classic, "bert": _load_bert}
+LOADERS = {"classic": _load_classic, "bert": _load_bert, "bert-onnx": _load_bert_onnx}
 
 
 def load_artifact(directory: str | Path) -> Suggester:
