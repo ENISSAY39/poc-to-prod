@@ -9,7 +9,7 @@ name: CI
 
 on:
   push:
-    branches-ignore: [dev]
+    branches-ignore: [dev, 'essai/**']
   pull_request:
     branches-ignore: [dev] # branche visée par la PR, pas sa branche source
 

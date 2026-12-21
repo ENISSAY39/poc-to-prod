@@ -1,0 +1,49 @@
+# Essai jetable (ticket #31, étape 3) : chronomètre 50 pas d'entraînement de DistilBERT sur un
+# runner GitHub gratuit. Données factices, aucun secret, aucune écriture. À supprimer ensuite,
+# avec la branche essai/chrono-distilbert.
+#
+# Le déclencheur est le push sur la branche d'essai (touchant l'un des deux fichiers).
+# workflow_dispatch est là pour plus tard, mais ne sert à rien tant que ce fichier n'est pas
+# sur la branche par défaut : GitHub ignore alors l'événement.
+name: Essai chrono DistilBERT
+
+on:
+  push:
+    branches: [essai/chrono-distilbert]
+    paths:
+      - .github/workflows/essai-chrono-distilbert.yml
+      - scripts/chrono_distilbert.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  chrono:
+    name: Chronométrage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/chrono_distilbert.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      # torch CPU seulement (les roues CUDA pèsent des gigaoctets), mêmes versions que pyproject.toml.
+      - name: Installer torch (CPU) et transformers
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.15,<2.16"
+          python -m pip install "transformers>=5.24.1,<5.25"
+          python -c "import torch; assert torch.version.cuda is None, 'torch CUDA installé par erreur'; print('torch', torch.__version__)"
+
+      - name: Chronométrer 50 pas
+        env:
+          HF_HUB_DISABLE_TELEMETRY: "1"
+          TOKENIZERS_PARALLELISM: "false"
+        run: python scripts/chrono_distilbert.py
