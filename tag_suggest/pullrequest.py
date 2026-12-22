@@ -1,7 +1,8 @@
 """Ouvrir une pull request avec la CLI GitHub (`gh`), seul module qui l'appelle (ADR-0016).
 
-`gh` est le programme de l'utilisateur, déjà connecté à GitHub (`gh auth login`) : ni token ni clé
-n'entrent dans le code. `run_gh` est la seule frontière avec le sous-processus ; les tests la remplacent.
+`gh` est le programme de l'utilisateur, déjà connecté à GitHub (`gh auth login`, ou la variable `GH_TOKEN`
+qu'il lit lui-même) : ni token ni clé n'entrent dans le code. `run_gh` est la seule frontière avec le
+sous-processus ; les tests la remplacent.
 """
 
 from __future__ import annotations
@@ -38,8 +39,18 @@ def run_gh(args: Sequence[str], *, cwd: str | Path, stdin: str | None = None) ->
 
 
 def require_gh(directory: str | Path) -> None:
-    """Échoue tout de suite si `gh` n'est pas installé : mieux vaut le savoir avant d'entraîner."""
+    """Échoue tout de suite si `gh` n'est pas installé, ou ne peut pas lire le dépôt GitHub de `directory`.
+
+    Mieux vaut le savoir avant d'entraîner. Une lecture ne prouve pas le droit d'ouvrir une PR.
+    """
     run_gh(["--version"], cwd=directory)
+    try:
+        run_gh(["repo", "view", "--json", "nameWithOwner"], cwd=directory)
+    except PullRequestError as error:
+        raise PullRequestError(
+            f"gh ne peut pas lire le dépôt GitHub de {directory} : connectez-vous (`gh auth login`), ou "
+            f"donnez un token dans GH_TOKEN (dans un workflow, son GITHUB_TOKEN). {error}"
+        ) from None
 
 
 def open_pull_request(directory: str | Path, *, base: str, head: str, title: str, body: str) -> str:

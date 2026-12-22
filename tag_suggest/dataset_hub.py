@@ -150,46 +150,81 @@ def publish(directory: str | Path = DATASET_DIR, pin_path: str | Path = PIN_FILE
     return revision
 
 
-def download(dest: str | Path = DATASET_DIR, pin_path: str | Path = PIN_FILE) -> Path:
-    """Télécharge le dataset à la révision épinglée dans `dest` et vérifie son empreinte.
-
-    Les fichiers déjà présents dans `dest` sont remplacés. Un token est exigé : le repo est privé.
-    """
-    dest, pin_path = Path(dest), Path(pin_path)
-    pin = read_dataset_pin(pin_path)
-    repo_id = _require_repo(pin, pin_path)
-    if pin.revision is None:
-        raise HubError(
-            f"aucune révision du dataset épinglée dans {pin_path.name} : publiez-le puis épinglez-le "
-            "(tag-suggest-dataset publish --pin), voir README"
-        )
-    token = _require_token("téléchargement impossible")
-
+def _fetch(repo_id: str, token: str, dest: str | Path, revision: str | None = None, **patterns) -> None:
+    """Télécharge dans `dest` les fichiers du repo dataset choisis par `patterns`, à `revision` (défaut : la
+    dernière). Les échecs prévisibles donnent une `HubError` qui dit quoi corriger."""
     try:
         snapshot_download(
-            repo_id=repo_id,
-            repo_type="dataset",
-            revision=pin.revision,
-            local_dir=dest,
-            token=token,
-            ignore_patterns=[SUBFOLDERS],  # ni l'état de la collecte, ni le fichier de l'enseignant
+            repo_id=repo_id, repo_type="dataset", revision=revision, local_dir=dest, token=token, **patterns
         )
     except RevisionNotFoundError:
         raise HubError(
-            f"la révision {pin.revision} du dataset {repo_id} est introuvable : vérifiez "
-            f"dataset_revision dans {pin_path.name}"
+            f"la révision {revision} du dataset {repo_id} est introuvable : vérifiez-la (par défaut, c'est "
+            f"dataset_revision dans {PIN_FILE.name})"
         ) from None
     except RepositoryNotFoundError:
         raise HubError(
             f"le dataset {repo_id} est introuvable ou votre token n'y a pas accès (repo privé : il "
             "faut un token qui peut le lire)"
         ) from None
+    except LocalEntryNotFoundError:
+        raise HubError(f"le Hub est injoignable : {repo_id} n'a pas pu être téléchargé") from None
 
+
+def download(
+    dest: str | Path = DATASET_DIR, pin_path: str | Path = PIN_FILE, revision: str | None = None
+) -> Path:
+    """Télécharge le dataset à `revision` (défaut : la révision épinglée) dans `dest`, vérifie son empreinte.
+
+    Les fichiers déjà présents dans `dest` sont remplacés. Un token est exigé : le repo est privé.
+    """
+    dest, pin_path = Path(dest), Path(pin_path)
+    pin = read_dataset_pin(pin_path)
+    repo_id = _require_repo(pin, pin_path)
+    revision = revision or pin.revision
+    if revision is None:
+        raise HubError(
+            f"aucune révision du dataset épinglée dans {pin_path.name} : publiez-le puis épinglez-le "
+            "(tag-suggest-dataset publish --pin), voir README"
+        )
+    token = _require_token("téléchargement impossible")
+
+    # Ni l'état de la collecte, ni le fichier de l'enseignant.
+    _fetch(repo_id, token, dest, revision, ignore_patterns=[SUBFOLDERS])
     try:
         prepare.read_dataset(dest)
     except prepare.PrepareError as error:
         raise HubError(f"le dataset téléchargé dans {dest} est invalide : {error}") from None
     return dest
+
+
+def require_published(fingerprint: str, revision: str, pin_path: str | Path = PIN_FILE) -> None:
+    """Échoue si la révision `revision` du Hub ne contient pas le dataset d'empreinte `fingerprint`.
+
+    À appeler avant d'épingler une révision avec un modèle : elle doit désigner ses données d'entraînement.
+    L'empreinte (`sha256:`) est celle du `dataset.json` distant, seul fichier téléchargé. Un token est exigé.
+    """
+    pin_path = Path(pin_path)
+    repo_id = _require_repo(read_dataset_pin(pin_path), pin_path)
+    token = _require_token("vérification du dataset impossible")
+    # Un dossier neuf : sans réseau, `snapshot_download` rend sans erreur un dossier déjà rempli.
+    with tempfile.TemporaryDirectory(prefix="tag-suggest-dataset-") as temporary:
+        _fetch(repo_id, token, temporary, revision, allow_patterns=[prepare.MANIFEST_FILE])
+        try:
+            manifest = json.loads((Path(temporary) / prepare.MANIFEST_FILE).read_text(encoding="utf-8"))
+            published = manifest["revision"]
+        except (OSError, ValueError, KeyError, TypeError):
+            raise HubError(
+                f"la révision {revision} du dataset {repo_id} ne contient pas de dataset préparé "
+                f"({prepare.MANIFEST_FILE} absent ou illisible) : donnez celle qu'a affichée "
+                "tag-suggest-dataset publish"
+            ) from None
+    if published != fingerprint:
+        raise HubError(
+            f"la révision {revision} du dataset {repo_id} contient d'autres données ({published}) que le "
+            f"dataset d'entraînement ({fingerprint}) : publiez-le (tag-suggest-dataset publish) et donnez la "
+            "révision obtenue, ou téléchargez celui de cette révision"
+        )
 
 
 # --- l'état de la collecte et le fichier de l'enseignant -----------------------------------------
@@ -262,7 +297,8 @@ def publish_state(
                 + ", ".join(behind)
                 + ". Récupérez-le (download-state) ou écrasez-le avec --force."
             )
-    with tempfile.TemporaryDirectory(prefix="tag-suggest-state-") as staging:
+    # Un dossier qui ne s'efface pas (Windows) ne doit pas faire croire à l'échec d'un commit fait.
+    with tempfile.TemporaryDirectory(prefix="tag-suggest-state-", ignore_cleanup_errors=True) as staging:
         for name, path in sources.items():  # un dossier qui décrit le commit
             target = Path(staging) / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -303,21 +339,7 @@ def _holds_more(name: str, mine: Path, other: Path) -> bool:
 
 def _snapshot_state(repo_id: str, token: str, staging: str) -> dict[str, Path]:
     """Télécharge la dernière révision de `state/` et `teacher/` dans `staging` ; nom -> fichier reçu."""
-    try:
-        snapshot_download(
-            repo_id=repo_id,
-            repo_type="dataset",
-            local_dir=staging,
-            token=token,
-            allow_patterns=[f"{STATE_DIR}/*", f"{TEACHER_DIR}/*"],
-        )
-    except RepositoryNotFoundError:
-        raise HubError(
-            f"le dataset {repo_id} est introuvable ou votre token n'y a pas accès (repo privé : il "
-            "faut un token qui peut le lire)"
-        ) from None
-    except LocalEntryNotFoundError:
-        raise HubError(f"le Hub est injoignable : l'état de {repo_id} n'a pas pu être téléchargé") from None
+    _fetch(repo_id, token, staging, allow_patterns=[f"{STATE_DIR}/*", f"{TEACHER_DIR}/*"])
     names = (PAGES_NAME, STATE_NAME, RECENT_TEST_NAME, TEACHER_NAME)
     return {name: Path(staging) / name for name in names if (Path(staging) / name).is_file()}
 

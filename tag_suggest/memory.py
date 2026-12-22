@@ -1,7 +1,7 @@
-"""Pic mémoire du modèle classique dans un processus neuf (ADR-0016, seuil d'acceptation).
+"""Pic mémoire d'un modèle dans un processus neuf (ADR-0016, seuil d'acceptation).
 
-Le service gratuit est limité à 512 Mo (ADR-0014) : un nouveau modèle classique ne doit pas être plus
-gourmand que ce qu'il y tient. `measure_peak_memory` lance un interpréteur Python tout neuf qui charge
+Le service gratuit est limité à 512 Mo (ADR-0014) : un nouveau modèle ne doit pas prendre plus que sa
+part (`acceptance.MEMORY_LIMITS_MB`). `measure_peak_memory` lance un interpréteur Python tout neuf qui charge
 l'artefact avec le chargeur commun et traite des titres, puis lit son propre pic de mémoire résidente.
 Un processus neuf, et non le processus de réentraînement : celui-ci a déjà chargé pandas et le
 modèle en cours d'entraînement, ce qui fausserait la mesure.
@@ -10,6 +10,10 @@ Aucune dépendance en plus : le pic se lit dans `/proc/self/status` (Linux, `VmH
 `GetProcessMemoryInfo` (Windows, `PeakWorkingSetSize`) ou par `resource` (macOS). Sous Linux, ni
 `ru_maxrss` ni un processus fils de `fork` ne conviennent : le pic d'un fils créé par un parent
 volumineux inclut celui du parent.
+
+La mémoire projetée, celle des poids ONNX, est comptée : le système pourrait la reprendre, mais il devrait
+la relire sur le disque à chaque titre. Mesurez donc sans limite mémoire de conteneur : une limite serrée
+fait reprendre ces pages et donne un chiffre trop bas.
 
     python -m tag_suggest.memory DOSSIER_ARTEFACT < titres.json   # JSON : une liste de titres
 
@@ -28,7 +32,9 @@ from pathlib import Path
 from tag_suggest.paths import REPO_ROOT
 
 MEGABYTE = 2**20
-CHUNK_SIZE = 64  # titres passés d'un coup à `suggest()` : la valeur par défaut de l'API
+# Titres passés d'un coup à `suggest()` : la valeur par défaut de l'API. DistilBERT les redécoupe lui-même,
+# ici comme en service (`onnx_bert.PREDICT_CHUNK`).
+CHUNK_SIZE = 64
 K = 3
 TIMEOUT_SECONDS = 600
 

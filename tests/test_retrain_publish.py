@@ -1,8 +1,9 @@
-"""`tag-suggest-retrain` (ADR-0016) : publier le modèle accepté, l'épingler et ouvrir la PR.
+"""`tag-suggest-retrain` (ADR-0016) : publier les modèles acceptés, les épingler et ouvrir la PR.
 
 Même seam que `test_retrain_cli.py` : le point d'entrée de la commande, sur un petit dataset dans
-`tmp_path`, avec le vrai modèle classique. Ce que la commande touche à l'extérieur est remplacé ou
-isolé (voir `retrain_support.py`) :
+`tmp_path`, avec le vrai modèle classique, le plus souvent seul, et des parcours complets avec un
+DistilBERT minuscule, entraîné et converti en ONNX pour de vrai. Ce que la commande touche à l'extérieur
+est remplacé ou isolé (voir `retrain_support.py`) :
 
 - le Hub est un repo de poids qui garde ses révisions : on observe ce qu'il contient après la
   publication (le BERT est-il encore là ? la fiche ? les fichiers périmés ?) et on télécharge la
@@ -20,8 +21,10 @@ import json
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from huggingface_hub.errors import HfHubHTTPError
 from retrain_support import (
     PULL_REQUEST_URL,
     WEIGHTS_REPO,
@@ -31,8 +34,10 @@ from retrain_support import (
     publish_weak_classic,
     tree_of,
 )
+from tiny_onnx import save_tiny_onnx
 
-from tag_suggest import history, history_report, hub, pullrequest
+from tag_suggest import gitflow, history, history_report, hub, pullrequest
+from tag_suggest.models.artifact import read_manifest, write_manifest
 
 METRICS = ("precision@3", "recall@3", "f1_micro", "f1_macro")
 REPORT = "docs/historique-modeles.md"
@@ -186,9 +191,7 @@ def test_the_model_card_is_drawn_from_the_history_including_past_retrainings(ben
 # --- le fichier lisible de l'historique ------------------------------------------------------------
 
 
-def test_the_readable_history_of_the_pull_request_has_the_past_and_the_new_retraining(
-    bench, hub_fake, weak
-):
+def test_the_readable_history_of_the_pull_request_has_the_past_and_the_new_retraining(bench, hub_fake, weak):
     history.append_records(bench.history, [past_line("2025-11-02T10:00:00+01:00", "refused", 0.1, 0.1)])
     history_report.write(bench.history)
     bench.repo.commit_all("Add a past retraining")
@@ -198,7 +201,7 @@ def test_the_readable_history_of_the_pull_request_has_the_past_and_the_new_retra
     committed = bench.repo.git("show", f"HEAD:{REPORT}")
     assert committed == history_report.render(history.read_records(bench.history))
     assert hub_fake.head in committed  # la révision publiée
-    assert "## 2025-11-02 10:00 : refusé" in committed
+    assert "## 2025-11-02 10:00, modèle classique : refusé\n" in committed
 
 
 # --- Git et la PR -----------------------------------------------------------------------------------
@@ -211,7 +214,7 @@ def test_the_change_is_committed_on_a_new_dated_branch_and_pushed(bench, hub_fak
     bench.run()
 
     branch = bench.repo.branch()
-    assert re.fullmatch(r"retrain/classic-\d{8}-\d{6}", branch)
+    assert re.fullmatch(r"retrain/\d{8}-\d{6}", branch)
     assert sorted(bench.repo.remote_branches()) == sorted(["main", branch])
     assert bench.repo.remote_git("rev-parse", branch).strip() == bench.repo.git("rev-parse", "HEAD").strip()
     assert bench.repo.git("rev-parse", "main").strip() == main_before  # rien sur main, ni en local
@@ -270,9 +273,7 @@ def test_the_base_branch_of_the_pull_request_can_be_chosen(bench, hub_fake, gh_f
 # --- ce qui est refusé ------------------------------------------------------------------------------
 
 
-def test_a_refused_model_is_not_published_and_its_line_stays_in_the_local_history(
-    bench, hub_fake, gh_fake, same, capsys
-):
+def test_when_everything_is_refused_nothing_is_published_nor_written(bench, hub_fake, gh_fake, same, capsys):
     lock_before = bench.lock.read_bytes()
 
     bench.run()
@@ -282,13 +283,12 @@ def test_a_refused_model_is_not_published_and_its_line_stays_in_the_local_histor
     assert bench.repo.branch() == "main"
     assert bench.repo.remote_branches() == ["main"]
     assert gh_fake.pull_requests == []
-    (line,) = bench.history_lines()
-    assert (line["decision"], line["forced"], line["published_revision"]) == ("refused", False, None)
-    assert sorted(bench.repo.status()) == [f"?? {REPORT}", "?? metrics-history.jsonl"]  # à committer
-    assert ": refusé\n" in bench.report()
+    assert bench.repo.status() == []  # ni historique, ni rapport
     output = capsys.readouterr().out
-    assert "rien n'a été publié" in output.lower()
-    assert "metrics-history.jsonl" in output and "historique-modeles.md" in output
+    assert "Aucun modèle accepté : rien n'a été publié" in output
+    assert "--force" in output
+
+    bench.run()  # rien à committer ni à annuler avant de recommencer
 
 
 def test_force_publishes_a_refused_model_and_the_history_says_so(bench, hub_fake, gh_fake, same):
@@ -324,6 +324,99 @@ def test_force_on_an_accepted_model_is_not_noted_as_forced(bench, hub_fake, weak
     assert (line["decision"], line["forced"]) == ("accepted", False)
 
 
+# --- les deux modèles ---------------------------------------------------------------------------------
+
+ONNX_FILES = {
+    "bert/manifest.json",
+    "bert/metrics.json",
+    "bert/model.onnx",
+    "bert/model.onnx.data",
+    "bert/test_post_ids.json",
+    "bert/tokenizer.json",
+}
+
+
+def folder(tree: dict[str, bytes], model: str) -> dict[str, bytes]:
+    return {path: content for path, content in tree.items() if path.startswith(f"{model}/")}
+
+
+def test_the_first_distilbert_then_a_second_run_that_compares_with_it(
+    bench, hub_fake, gh_fake, weak, tiny_distilbert, tmp_path, capsys
+):
+    write_manifest(hub_fake.published / "bert", "bert", ["python", "java"], [])  # l'ancien BERT, en torch
+    (hub_fake.published / "bert" / "model.safetensors").write_bytes(b"old bert")
+
+    bench.run(models=None)
+
+    # Un seul commit du Hub, une seule PR, une ligne par modèle.
+    assert len(hub_fake.uploads) == len(gh_fake.pull_requests) == 1
+    downloaded = tmp_path / "downloaded"
+    hub.download(downloaded, bench.lock)  # à la révision épinglée, comme la CI et l'image
+    assert folder(tree_of(downloaded), "bert").keys() == ONNX_FILES  # l'ancien BERT a disparu
+    for model in ("classic", "bert"):
+        assert tree_of(downloaded / model) == tree_of(bench.work_dir / "candidates" / model)
+    classic, bert = bench.history_lines()
+    assert (classic["model"], classic["decision"], classic["reference"]) == ("classic", "accepted", None)
+    assert (bert["model"], bert["decision"], bert["old"]) == ("bert", "accepted", None)
+    assert bert["reference"] == {"model": "classic", "candidate": True, **classic["new"]}
+    assert classic["published_revision"] == bert["published_revision"] == bench.pinned()["revision"]
+    assert "## À décider : premier DistilBERT" in gh_fake.pull_requests[0]["stdin"]
+    assert "réentraînement : DistilBERT" in capsys.readouterr().out
+
+    bench.repo.merge(bench.repo.branch())
+    before = bench.repo.git("rev-parse", "HEAD")
+    bench.run(models=None)  # les mêmes données : aucun des deux ne progresse
+
+    old = read_manifest(bench.work_dir / "published" / "bert")
+    assert (old.type, old.data_revision) == ("bert-onnx", bert["data"]["revision"])
+    output = capsys.readouterr().out
+    assert output.count("décision : refusé (F1 micro récent") == 2
+    assert "premier modèle" not in output  # DistilBERT est jugé face à son prédécesseur
+    assert len(hub_fake.uploads) == len(gh_fake.pull_requests) == 1
+    assert bench.repo.git("rev-parse", "HEAD") == before and bench.repo.branch() == "main"
+    assert bench.repo.status() == []
+
+
+def test_a_better_distilbert_is_published_next_to_a_refused_classic_model(
+    bench, hub_fake, gh_fake, same, tiny_distilbert
+):
+    save_tiny_onnx(hub_fake.published / "bert")  # ne connaît que trois des six tags
+    published = folder(tree_of(hub_fake.published), "classic")
+
+    bench.run(models=None)
+
+    classic, bert = bench.history_lines()
+    assert (classic["decision"], classic["published_revision"]) == ("refused", None)
+    assert (bert["decision"], bert["published_revision"]) == ("accepted", hub_fake.head)
+    assert bert["old"]["recent_test"]["f1_micro"] < bert["new"]["recent_test"]["f1_micro"]
+    assert folder(hub_fake.tree, "classic") == published
+    assert folder(hub_fake.tree, "bert").keys() == ONNX_FILES
+    assert "modèle classique : refusé\n" in bench.report() and "DistilBERT : accepté\n" in bench.report()
+    (pr,) = gh_fake.pull_requests
+    assert "modèle classique refusé, DistilBERT accepté" in gh_fake.option(pr, "--title")
+    assert bench.repo.changed_files(bench.repo.branch()) == COMMITTED_FILES
+
+
+def test_a_distilbert_over_its_own_memory_limit_does_not_stop_the_classic_model(
+    bench, hub_fake, gh_fake, weak, tiny_distilbert, tmp_path
+):
+    save_tiny_onnx(hub_fake.published / "bert")
+    published = folder(tree_of(hub_fake.published), "bert")
+    summary = tmp_path / "summary.md"
+
+    bench.run("--memory-limit-mb", "bert=100", "--summary", str(summary), models=None)
+
+    classic, bert = bench.history_lines()
+    assert (classic["decision"], bert["decision"]) == ("accepted", "refused")
+    assert "limite de 100 Mo" in bert["reason"]
+    assert folder(hub_fake.tree, "bert") == published
+    content = summary.read_text(encoding="utf-8")
+    assert "À publier : modèle classique." in content
+    assert "### Modèle classique\n\n**Décision : accepté.**" in content
+    assert "### DistilBERT\n\n**Décision : refusé.**" in content
+    assert content.endswith(f"PR : {PULL_REQUEST_URL}\n")
+
+
 # --- l'option qui ne publie rien ---------------------------------------------------------------------
 
 
@@ -346,8 +439,20 @@ def test_no_publish_trains_and_compares_but_changes_nothing(bench, hub_fake, gh_
     assert "accepté" in output and "essai" in output.lower()
 
 
-def test_no_publish_needs_no_token_no_gh_and_no_clean_repository(bench, hub_fake, gh_fake, weak, monkeypatch):
+def forget_git_identity(bench, monkeypatch, *roles: str) -> None:
+    """Git ne sait plus qui committe, et ne le devine pas d'après la machine (selon elle, il y arrive)."""
+    for role in roles:
+        monkeypatch.delenv(f"GIT_{role}_NAME")
+        monkeypatch.delenv(f"GIT_{role}_EMAIL")
+    bench.repo.git("config", "user.useConfigOnly", "true")
+
+
+def test_no_publish_needs_no_token_no_gh_no_git_identity_and_no_clean_repository(
+    bench, hub_fake, gh_fake, weak, monkeypatch
+):
     monkeypatch.setattr(hub, "get_token", lambda: None)
+    hub_fake.write_denied = ConnectionError("le Hub ne doit pas être interrogé")
+    forget_git_identity(bench, monkeypatch, "AUTHOR", "COMMITTER")
     gh_fake.failures["--version"] = pullrequest.PullRequestError("gh est introuvable")
     bench.lock.write_text(bench.lock.read_text(encoding="utf-8") + "\n", encoding="utf-8")  # modifié
 
@@ -392,9 +497,10 @@ def test_it_refuses_to_start_when_a_file_it_commits_is_already_modified(bench, h
             bench.repo.commit_all("Track the history")
             bench.history.write_text(bench.history.read_text(encoding="utf-8") + "\n", encoding="utf-8")
 
-    with pytest.raises(SystemExit, match="modifications non committées"):
+    with pytest.raises(SystemExit, match="modifications non committées") as stop:
         bench.run()
 
+    assert "refusé" not in str(stop.value)  # un refus ne laisse plus rien à committer
     nothing_was_done(bench, hub_fake)
 
 
@@ -428,6 +534,17 @@ def test_it_refuses_to_start_without_a_hub_token(bench, hub_fake, weak, monkeypa
     nothing_was_done(bench, hub_fake)
 
 
+def test_it_refuses_to_start_when_the_token_cannot_write_the_weights(bench, hub_fake, weak):
+    response = SimpleNamespace(status_code=403, headers={}, text="", request=SimpleNamespace())
+    hub_fake.write_denied = HfHubHTTPError("403 Forbidden", response=response)
+
+    with pytest.raises(SystemExit, match="ne peut pas écrire dans someone/models"):
+        bench.run()
+
+    assert [check["repo_id"] for check in hub_fake.auth_checks] == [WEIGHTS_REPO]
+    nothing_was_done(bench, hub_fake)
+
+
 def test_it_refuses_to_start_without_gh(bench, hub_fake, gh_fake, weak):
     gh_fake.failures["--version"] = pullrequest.PullRequestError("gh (GitHub CLI) est introuvable")
 
@@ -435,6 +552,30 @@ def test_it_refuses_to_start_without_gh(bench, hub_fake, gh_fake, weak):
         bench.run()
 
     nothing_was_done(bench, hub_fake)
+
+
+def test_it_refuses_to_start_when_gh_cannot_read_the_repository(bench, hub_fake, gh_fake, weak):
+    gh_fake.failures["repo"] = pullrequest.PullRequestError("gh repo view a échoué : HTTP 401")
+
+    with pytest.raises(SystemExit, match="gh auth login.*GH_TOKEN"):
+        bench.run()
+
+    assert gh_fake.calls[-1]["cwd"].resolve() == bench.repo.path.resolve()
+    nothing_was_done(bench, hub_fake)
+
+
+@pytest.mark.parametrize("role", ["AUTHOR", "COMMITTER"])
+def test_it_refuses_to_start_when_git_does_not_know_who_commits(bench, hub_fake, weak, monkeypatch, role):
+    forget_git_identity(bench, monkeypatch, role)  # il faut les deux pour committer
+
+    with pytest.raises(SystemExit, match="identité") as stop:
+        bench.run()
+
+    nothing_was_done(bench, hub_fake)
+    assert "git config user.name" in str(stop.value) and "git config user.email" in str(stop.value)
+    bench.repo.git("config", "user.name", "Test")
+    bench.repo.git("config", "user.email", "test@example.invalid")
+    gitflow.require_identity(bench.repo.path)  # ces commandes suffisent
 
 
 # --- les échecs : un état cohérent et un message clair -----------------------------------------------------
@@ -531,9 +672,10 @@ def test_a_push_failure_leaves_a_committed_branch_and_says_how_to_finish(
         bench.run()
 
     branch, message = bench.repo.branch(), str(stop.value)
-    assert branch.startswith("retrain/classic-")
+    assert branch.startswith("retrain/")
     assert branch in message and hub_fake.head in message
-    assert f"git push -u origin {branch}" in message
+    assert f"\n  git push -u origin {branch}\n" in message  # une commande par ligne
+    assert "&&" not in message
     assert bench.repo.changed_files(branch) == COMMITTED_FILES  # le commit est fait
     assert bench.pinned()["revision"] == hub_fake.head
     assert gh_fake.pull_requests == []

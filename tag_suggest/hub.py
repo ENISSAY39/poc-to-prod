@@ -28,7 +28,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from huggingface_hub import get_token, snapshot_download, upload_folder
+from huggingface_hub import auth_check, get_token, snapshot_download, upload_folder
 from huggingface_hub.errors import HfHubHTTPError
 
 from tag_suggest.models import MODEL_NAMES, ArtifactError, load_artifact
@@ -214,6 +214,27 @@ def require_token() -> None:
         )
 
 
+def require_write_access(pin_path: str | Path = PIN_FILE) -> None:
+    """Échoue tout de suite si le token ne peut pas écrire dans le repo des poids : un token en lecture
+    seule, expiré ou d'un autre compte ne doit pas se découvrir après des heures d'entraînement."""
+    require_token()
+    repo_id = read_pin(pin_path).repo_id
+    try:
+        auth_check(repo_id, repo_type="model", write=True)
+    except HfHubHTTPError as error:
+        status = getattr(error.response, "status_code", "?")
+        raise HubError(
+            f"le token du Hub ne peut pas écrire dans {repo_id} (réponse {status}) : donnez dans HF_TOKEN, "
+            "ou par `hf auth login`, un token qui a le droit d'écriture sur ce repo, ou ajoutez --no-publish "
+            "pour un essai"
+        ) from None
+    except Exception as error:  # le réseau : sans réponse, on ne part pas
+        raise HubError(
+            f"le droit d'écrire dans {repo_id} n'a pas pu être vérifié ({error}) : vérifiez la connexion au "
+            "Hub, ou ajoutez --no-publish pour un essai"
+        ) from None
+
+
 def publish_models(
     artifacts: Mapping[str, str | Path],
     *,
@@ -222,11 +243,16 @@ def publish_models(
 ) -> str:
     """Envoie les artefacts de `artifacts` (modèle -> dossier) et la fiche du repo en **un seul commit**.
 
-    Seuls les dossiers des modèles donnés sont remplacés (leurs fichiers périmés disparaissent) : les
-    autres modèles du repo (le BERT quand on ne publie que le classique) et le reste du repo restent tels
-    quels, donc la révision obtenue contient toujours les deux modèles. `card` est le texte du
-    `README.md` du repo. Chaque artefact est d'abord ouvert avec le chargeur commun : un artefact invalide
-    n'est pas publié. Le token est celui de l'utilisateur (`HF_TOKEN` ou `hf auth login`). Ne change pas
+    La révision obtenue vaut « révision épinglée + modèles donnés », quoi qu'il y ait sur la tête du repo :
+    les dossiers des modèles donnés sont remplacés en entier, et celui de chaque autre modèle de
+    `MODEL_NAMES` est remis tel qu'il est à la révision épinglée (absent s'il n'y est pas). Sans cela, un
+    modèle publié pour une PR fermée sans merge resterait sur la tête du repo et reviendrait avec la
+    publication suivante. Sans révision épinglée, les autres modèles restent ceux de la tête du repo.
+
+    `card` est le texte du `README.md` du repo. Chaque artefact donné est d'abord ouvert avec le chargeur
+    commun : un artefact invalide n'est pas publié. Un modèle remis tel quel n'est pas rouvert, et le Hub
+    ne reçoit pas de nouveau ses fichiers inchangés. Tout est téléchargé avant le commit : un échec ne
+    laisse aucun effet. Le token est celui de l'utilisateur (`HF_TOKEN` ou `hf auth login`). Ne change pas
     le fichier d'épinglage : c'est à l'appelant d'épingler la révision renvoyée.
     """
     for directory in artifacts.values():
@@ -236,9 +262,19 @@ def publish_models(
             raise HubError(f"{directory} n'est pas un artefact valide, rien n'est publié : {error}") from None
 
     target = read_pin(pin_path)
+    kept = [] if target.revision is None else [model for model in MODEL_NAMES if model not in artifacts]
     # Le commit est décrit par un dossier : un sous-dossier par modèle, et la fiche à la racine.
-    with tempfile.TemporaryDirectory(prefix="tag-suggest-publish-") as staging:
-        stage = Path(staging)
+    # Un dossier qui ne s'efface pas (Windows) ne doit pas faire croire à l'échec d'un commit fait.
+    with tempfile.TemporaryDirectory(prefix="tag-suggest-publish-", ignore_cleanup_errors=True) as temporary:
+        stage, pinned = Path(temporary) / "stage", Path(temporary) / "pinned"
+        stage.mkdir()
+        if kept:
+            # Dans un dossier neuf : si le Hub ne répond pas, `snapshot_download` rend un dossier déjà
+            # rempli sans lever d'erreur, et le modèle manquant serait supprimé par le commit.
+            download(pinned, pin_path, kept)
+        for model in kept:
+            if (pinned / model).is_dir():
+                shutil.move(pinned / model, stage / model)
         for model, directory in artifacts.items():
             shutil.copytree(directory, stage / model, ignore=shutil.ignore_patterns("__pycache__", ".cache"))
         if card is not None:
@@ -249,8 +285,8 @@ def publish_models(
             repo_type="model",
             commit_message=f"Publish the {' and '.join(artifacts)} artifact"
             + (" and the model card" if card else ""),
-            # Relatifs à la racine du repo : seuls les dossiers publiés sont vidés, pas `bert/`.
-            delete_patterns=[f"{model}/*" for model in artifacts],
+            # Relatifs à la racine du repo : ces dossiers n'auront que les fichiers de `stage`.
+            delete_patterns=[f"{model}/*" for model in (*artifacts, *kept)],
         )
     return commit.oid
 

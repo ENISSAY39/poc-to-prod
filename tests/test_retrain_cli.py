@@ -1,13 +1,14 @@
-"""`tag-suggest-retrain` (ADR-0016) : entraîner, comparer au modèle publié, décider.
-
-Seul le modèle classique est réentraîné : BERT n'est pas servi en production (ADR-0014), son
-entraînement et sa reprise restent ceux de `tag-suggest-train` (`test_bert_checkpoints.py`).
+"""`tag-suggest-retrain` (ADR-0016) : entraîner, comparer aux modèles publiés, décider, et les options.
 
 Le seam est le point d'entrée de la commande (`retrain.main`), sur un petit dataset préparé dans
-`tmp_path`, avec le vrai modèle classique. Le Hub, `gh` et Git sont remplacés ou isolés comme le dit
-`retrain_support.py` ; la publication et la PR ont leurs tests dans `test_retrain_publish.py`. Le
-processus de mesure de la mémoire est remplacé aussi, sauf dans le test qui le vise : un vrai
-sous-processus coûte quelques secondes.
+`tmp_path`, avec le vrai modèle classique, le plus souvent seul (`--models classic`) : ce qui est comparé
+et décidé pour DistilBERT est dans `test_retrain_models.py`, les parcours complets avec les deux modèles
+dans `test_retrain_publish.py`, avec la publication et la PR. Le Hub, `gh` et Git sont remplacés ou isolés
+comme le dit `retrain_support.py`. Le processus de mesure de la mémoire est remplacé aussi, sauf dans le
+test qui le vise : un vrai sous-processus coûte quelques secondes.
+
+Un modèle refusé seul ne laisse aucune ligne dans l'historique : pour en lire une, `--force`, qui note le
+même refus (`decision` reste `refused`, `forced` vaut `true`).
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ import pandas as pd
 import pytest
 from retrain_support import (
     DATASET_REVISION,
+    NEW_DATASET_REVISION,
+    PULL_REQUEST_URL,
     VOCABULARY,
     WEIGHTS_REVISION,
     make_posts,
@@ -28,7 +31,7 @@ from retrain_support import (
     publish_weak_classic,
 )
 
-from tag_suggest import acceptance, dataset_hub, metrics, prepare
+from tag_suggest import acceptance, dataset_hub, hub, metrics, prepare, retrain
 from tag_suggest.models import load_artifact
 from tag_suggest.models.artifact import read_manifest
 
@@ -59,26 +62,23 @@ def test_a_model_no_better_than_the_published_one_is_refused_with_its_reason(
 
     bench.run()
 
-    (line,) = bench.history_lines()
-    assert line["decision"] == "refused"
-    assert line["published_revision"] is None
-    assert "récent" in line["reason"]
-    output = capsys.readouterr().out
-    assert "refusé" in output
-    assert line["reason"] in output
+    assert hub_fake.uploads == []
+    assert "décision : refusé (F1 micro récent +0.0000 : il doit progresser strictement" in (
+        capsys.readouterr().out
+    )
 
 
-def test_only_the_classic_model_is_retrained_and_the_published_bert_is_left_alone(bench, hub_fake, dataset):
+def test_only_the_requested_model_is_retrained_and_the_published_bert_is_left_alone(bench, hub_fake, dataset):
     publish_weak_classic(hub_fake, dataset)
-    (hub_fake.published / "bert").mkdir()  # un BERT publié que la commande ne doit ni télécharger ni évaluer
+    (hub_fake.published / "bert").mkdir()  # un BERT publié que la commande ne doit pas évaluer
+    (hub_fake.published / "bert" / "manifest.json").write_text("illisible", encoding="utf-8")
 
-    bench.run()
+    bench.run(models=["classic"])
 
-    (call,) = hub_fake.downloads
-    assert call["allow_patterns"] == ["classic/*"]
     assert [line["model"] for line in bench.history_lines()] == ["classic"]  # une ligne par modèle réentraîné
     assert not (bench.work_dir / "published" / "bert").exists()
     assert not (bench.work_dir / "candidates" / "bert").exists()
+    assert hub_fake.tree["bert/manifest.json"] == b"illisible"
 
 
 def test_the_published_models_are_fetched_at_the_pinned_revision_without_a_token(bench, hub_fake, dataset):
@@ -86,12 +86,69 @@ def test_the_published_models_are_fetched_at_the_pinned_revision_without_a_token
 
     bench.run()
 
-    (call,) = hub_fake.downloads
-    assert call["repo_id"] == "someone/models"
-    assert call["revision"] == WEIGHTS_REVISION
-    assert call["allow_patterns"] == ["classic/*"]
-    assert not call.get("token")
-    assert Path(call["local_dir"]).is_relative_to(bench.work_dir)  # ni lab1/artifacts, ni le dossier courant
+    to_compare, *for_the_publication = hub_fake.downloads
+    assert to_compare["allow_patterns"] == ["classic/*"]
+    # Ni lab1/artifacts, ni le dossier courant.
+    assert Path(to_compare["local_dir"]).is_relative_to(bench.work_dir)
+    assert for_the_publication  # l'autre modèle, que le commit garde tel qu'il est épinglé
+    for call in hub_fake.downloads:
+        assert (call["repo_id"], call["revision"]) == ("someone/models", WEIGHTS_REVISION)
+        assert not call.get("token")
+
+
+# --- quels modèles ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def requested(bench, hub_fake, dataset, monkeypatch):
+    """Ce que la commande demande à `retrain_models`, sans rien entraîner."""
+    publish_weak_classic(hub_fake, dataset)
+    calls = []
+
+    class Asked(Exception):
+        pass
+
+    def record(dataset, **options):
+        calls.append(options)
+        raise Asked
+
+    def run(*args, **options) -> dict:
+        monkeypatch.setattr(retrain, "retrain_models", record)
+        with pytest.raises(Asked):
+            bench.run(*args, **options)
+        return calls[-1]
+
+    return run
+
+
+def test_both_models_are_retrained_by_default(requested, bench, hub_fake):
+    options = requested(models=None)
+
+    assert tuple(options["models"]) == ("classic", "bert")
+    assert options["checkpoints_dir"] == bench.work_dir / "checkpoints"  # pas checkpoints/ du dépôt
+    assert hub_fake.downloads[0]["allow_patterns"] == ["classic/*", "bert/*"]
+
+
+def test_bert_alone_still_needs_the_published_classic_model_as_a_reference(requested, hub_fake):
+    options = requested(models=["bert"])
+
+    assert options["models"] == ["bert"]
+    assert hub_fake.downloads[0]["allow_patterns"] == ["classic/*", "bert/*"]
+
+
+def test_a_model_given_twice_is_downloaded_once(requested, hub_fake):
+    requested(models=["bert", "classic", "bert"])
+
+    assert hub_fake.downloads[0]["allow_patterns"] == ["classic/*", "bert/*"]
+
+
+def test_an_unknown_model_is_an_argument_error(bench, hub_fake, capsys):
+    with pytest.raises(SystemExit) as stop:
+        bench.run(models=["gpt"])
+
+    assert stop.value.code == 2
+    assert "gpt" in capsys.readouterr().err
+    assert hub_fake.downloads == []
 
 
 # --- ce qui est mesuré et écrit ---------------------------------------------------------------
@@ -122,9 +179,11 @@ def test_the_history_line_says_when_on_which_code_and_on_which_data(bench, hub_f
     assert line["commit"] == read_manifest(bench.candidate).git_commit
     assert line["data"] == {
         "revision": dataset.revision,
-        "hub_revision": DATASET_REVISION,
+        # Préparé ici, ni téléchargé ni vérifié : rien ne dit qu'il est celui épinglé.
+        "hub_revision": None,
         "newest_post": "2026-03-01",  # le post daté le plus récent : la date des données
     }
+    assert bench.pinned()["dataset_revision"] == DATASET_REVISION  # l'épinglage, lui, ne bouge pas
     assert line["baseline_revision"] == WEIGHTS_REVISION  # le modèle publié auquel on a comparé
     assert line["published_revision"] == hub_fake.head  # accepté : publié, la révision obtenue est notée
     assert line["reason"]
@@ -180,38 +239,65 @@ def test_the_classic_memory_is_measured_on_the_new_artifact_with_a_thousand_titl
 
 
 def test_a_classic_model_over_the_memory_limit_is_refused_even_though_it_is_better(
-    bench, hub_fake, dataset, memory_fake
+    bench, hub_fake, dataset, memory_fake, capsys
 ):
     publish_weak_classic(hub_fake, dataset)
     memory_fake.peak_mb = 350.0
 
     bench.run()
 
-    (line,) = bench.history_lines()
-    assert line["decision"] == "refused"
-    assert "mémoire" in line["reason"]
-    assert line["new"]["recent_test"]["f1_micro"] > line["old"]["recent_test"]["f1_micro"]
+    assert "décision : refusé (pic mémoire 350 Mo au-delà de la limite de 300 Mo)" in capsys.readouterr().out
+    assert hub_fake.uploads == []
+    old, new = (
+        evaluate(artifact, dataset.recent)
+        for artifact in (bench.work_dir / "published" / "classic", bench.candidate)
+    )
+    assert new["f1_micro"] > old["f1_micro"]
 
 
 def test_the_memory_limit_can_be_changed_from_the_command_line(bench, hub_fake, dataset, memory_fake):
     publish_weak_classic(hub_fake, dataset)
     memory_fake.peak_mb = 350.0
 
-    bench.run("--memory-limit-mb", "400")
+    bench.run("--memory-limit-mb", "classic=400")
 
     assert bench.history_lines()[0]["decision"] == "accepted"
 
 
+def test_each_model_can_be_given_its_memory_limit(requested):
+    options = requested("--memory-limit-mb", "bert=250.5", "--memory-limit-mb", "classic=280")
+
+    assert options["memory_limits_mb"] == {"classic": 280, "bert": 250.5}
+
+
+@pytest.mark.parametrize(
+    "value", ["400", "bert", "gpt=400", "bert=beaucoup", "bert=0", "bert=-1", "bert=nan"]
+)
+def test_a_wrong_memory_limit_is_an_argument_error(bench, hub_fake, capsys, value):
+    with pytest.raises(SystemExit) as stop:
+        bench.run("--memory-limit-mb", value)
+
+    assert stop.value.code == 2
+    message = capsys.readouterr().err
+    assert repr(value) in message and "MODELE=N" in message
+    assert hub_fake.downloads == []
+
+
 def test_a_memory_that_could_not_be_measured_refuses_the_model_instead_of_letting_it_through(
-    bench, hub_fake, dataset, memory_fake
+    bench, hub_fake, dataset, memory_fake, capsys
 ):
     publish_weak_classic(hub_fake, dataset)
     memory_fake.error = "le processus de mesure a échoué"
 
     bench.run()
 
+    assert hub_fake.uploads == []
+    assert "décision : refusé (mémoire non mesurée" in capsys.readouterr().out
+
+    bench.run("--force")
+
     (line,) = bench.history_lines()
-    assert line["decision"] == "refused"
+    assert (line["decision"], line["forced"]) == ("refused", True)
     assert "le processus de mesure a échoué" in line["reason"]
     assert line["memory_peak_mb"] is None
 
@@ -223,7 +309,8 @@ def test_the_memory_is_really_measured_in_a_fresh_process_by_default(bench, hub_
     bench.run()
 
     (line,) = bench.history_lines()
-    assert 20 < line["memory_peak_mb"] < acceptance.MEMORY_LIMIT_MB  # sklearn chargé, sous la limite
+    # sklearn chargé, sous la limite
+    assert 20 < line["memory_peak_mb"] < acceptance.MEMORY_LIMITS_MB["classic"]
     assert line["decision"] == "accepted"
 
 
@@ -239,10 +326,10 @@ def test_a_dataset_without_recent_test_gives_a_refusal_that_says_why(
     prepare.write_dataset(smaller, bench.dataset_dir)
     publish_weak_classic(hub_fake, dataset)
 
-    bench.run()
+    bench.run("--force")
 
     (line,) = bench.history_lines()
-    assert line["decision"] == "refused"
+    assert (line["decision"], line["forced"]) == ("refused", True)
     assert "pas de test récent" in line["reason"]
     assert line["old"]["recent_test"] is None and line["new"]["recent_test"] is None
     assert "recent_test" not in json.loads((bench.candidate / "metrics.json").read_text("utf-8"))
@@ -365,29 +452,220 @@ def test_with_the_same_tags_there_is_no_restricted_score(bench, hub_fake, datase
     assert "à titre informatif" not in capsys.readouterr().out
 
 
-def test_the_dataset_can_be_downloaded_from_the_hub_first(bench, hub_fake, dataset, monkeypatch):
+# --- le dataset du Hub et sa révision --------------------------------------------------------------
+
+
+def other_dataset(directory: Path) -> Path:
+    """Un autre dataset valide que celui des tests : un autre découpage des mêmes posts."""
+    posts, historical, recent = make_posts()
+    prepare.write_dataset(
+        prepare.prepare_dataset(posts, historical, seed=6, recent_test_ids=recent, min_tag_examples=5),
+        directory,
+    )
+    return directory
+
+
+def test_the_dataset_can_be_downloaded_from_the_hub_first(
+    bench, hub_fake, dataset_hub_fake, dataset, tmp_path
+):
     publish_weak_classic(hub_fake, dataset)
-    downloads = []
-    monkeypatch.setattr(dataset_hub, "download", lambda dest, pin_path: downloads.append((dest, pin_path)))
+    dataset_hub_fake.publish(bench.dataset_dir, DATASET_REVISION)  # celle qui est épinglée
+    other_dataset(bench.dataset_dir)
 
     bench.run("--download-dataset")
 
-    assert downloads == [(bench.dataset_dir, bench.lock)]
-    assert bench.history_lines()[0]["decision"] == "accepted"
+    (line,) = bench.history_lines()
+    assert (line["data"]["revision"], line["data"]["hub_revision"]) == (dataset.revision, DATASET_REVISION)
+    assert line["decision"] == "accepted"
+    assert bench.pinned()["dataset_revision"] == DATASET_REVISION
+
+
+@pytest.mark.parametrize("downloaded", [True, False])
+def test_the_dataset_revision_of_the_run_is_noted_and_pinned_with_the_weights(
+    bench, hub_fake, gh_fake, dataset_hub_fake, dataset, downloaded
+):
+    publish_weak_classic(hub_fake, dataset)
+    dataset_hub_fake.publish(bench.dataset_dir, NEW_DATASET_REVISION)
+    if downloaded:
+        other_dataset(bench.dataset_dir)  # remplacé par celui de la révision demandée
+
+    bench.run("--dataset-revision", NEW_DATASET_REVISION, *(["--download-dataset"] if downloaded else []))
+
+    (line,) = bench.history_lines()
+    assert (line["data"]["revision"], line["data"]["hub_revision"]) == (
+        dataset.revision,
+        NEW_DATASET_REVISION,
+    )
+    committed = json.loads(bench.repo.git("show", "HEAD:models.lock.json"))
+    assert (committed["revision"], committed["dataset_revision"]) == (hub_fake.head, NEW_DATASET_REVISION)
+    assert NEW_DATASET_REVISION in gh_fake.pull_requests[0]["stdin"]
+
+
+def test_a_dataset_revision_that_holds_other_data_is_refused_before_training(
+    bench, hub_fake, dataset_hub_fake, dataset, tmp_path
+):
+    publish_weak_classic(hub_fake, dataset)
+    dataset_hub_fake.publish(other_dataset(tmp_path / "other"), NEW_DATASET_REVISION)
+
+    with pytest.raises(SystemExit, match="contient d'autres données"):
+        bench.run("--dataset-revision", NEW_DATASET_REVISION)
+
+    assert hub_fake.downloads == [] and hub_fake.uploads == []
+    assert not bench.work_dir.exists()
+    assert bench.repo.status() == []
+
+
+def test_a_download_that_leaves_the_old_dataset_does_not_pin_the_wanted_revision(
+    bench, hub_fake, dataset_hub_fake, dataset, tmp_path, monkeypatch
+):
+    publish_weak_classic(hub_fake, dataset)
+    dataset_hub_fake.publish(other_dataset(tmp_path / "other"), NEW_DATASET_REVISION)
+    fetch = dataset_hub_fake.snapshot_download
+
+    def unreachable_once(**kwargs):  # la vraie fonction rend alors le dossier tel qu'il est, sans erreur
+        monkeypatch.setattr(dataset_hub, "snapshot_download", fetch)
+        return kwargs["local_dir"]
+
+    monkeypatch.setattr(dataset_hub, "snapshot_download", unreachable_once)
+
+    with pytest.raises(SystemExit, match="contient d'autres données"):
+        bench.run("--download-dataset", "--dataset-revision", NEW_DATASET_REVISION)
+
+    assert not bench.work_dir.exists()
+
+
+@pytest.mark.parametrize("revision", ["main", NEW_DATASET_REVISION[:8], "", NEW_DATASET_REVISION + "0"])
+def test_only_a_full_commit_can_be_a_dataset_revision(bench, hub_fake, capsys, revision):
+    with pytest.raises(SystemExit) as stop:
+        bench.run("--dataset-revision", revision)
+
+    assert stop.value.code == 2
+    assert "40 caractères hexadécimaux" in capsys.readouterr().err
+    assert hub_fake.downloads == []
+
+
+def test_a_dataset_revision_in_capitals_is_the_same_commit(bench, hub_fake, dataset_hub_fake, dataset):
+    publish_weak_classic(hub_fake, dataset)
+    dataset_hub_fake.publish(bench.dataset_dir, NEW_DATASET_REVISION)
+
+    bench.run("--dataset-revision", NEW_DATASET_REVISION.upper())
+
+    assert bench.history_lines()[0]["data"]["hub_revision"] == NEW_DATASET_REVISION
+    assert bench.pinned()["dataset_revision"] == NEW_DATASET_REVISION
+
+
+def test_a_trial_without_a_token_says_the_dataset_revision_is_not_verified(
+    bench, hub_fake, dataset_hub_fake, dataset, monkeypatch, capsys
+):
+    publish_weak_classic(hub_fake, dataset)
+    monkeypatch.setattr(hub, "get_token", lambda: None)
+    dataset_hub_fake.token = None
+
+    bench.run("--no-publish", "--dataset-revision", NEW_DATASET_REVISION)
+
+    assert f"révision {NEW_DATASET_REVISION} du dataset non vérifiée" in capsys.readouterr().out
+    assert bench.candidate.is_dir()
+
+
+def test_a_trial_with_a_token_verifies_the_dataset_revision(
+    bench, hub_fake, dataset_hub_fake, dataset, tmp_path
+):
+    dataset_hub_fake.publish(other_dataset(tmp_path / "other"), NEW_DATASET_REVISION)
+
+    with pytest.raises(SystemExit, match="contient d'autres données"):
+        bench.run("--no-publish", "--dataset-revision", NEW_DATASET_REVISION)
+
+
+# --- le résumé (`--summary`) -------------------------------------------------------------------------
+
+
+@pytest.fixture
+def summary(tmp_path) -> Path:
+    path = tmp_path / "summary.md"
+    path.write_bytes("Une étape précédente".encode())  # le fichier n'est pas à la commande seule
+    return path
+
+
+def test_the_summary_of_a_publication_has_the_tables_and_the_pull_request(
+    bench, hub_fake, dataset, summary, capsys
+):
+    publish_weak_classic(hub_fake, dataset)
+
+    bench.run("--summary", str(summary))
+
+    content = summary.read_bytes().decode("utf-8")
+    assert content.startswith("Une étape précédente\n## Réentraînement des modèles\n\nÀ publier : modèle ")
+    assert content.endswith(f"\nPR : {PULL_REQUEST_URL}\n")
+    assert "\r" not in content
+    (line,) = bench.history_lines()
+    assert f"**Décision : accepté.** {line['reason']}" in content
+    for side in ("old", "new"):
+        assert f"{line[side]['recent_test']['f1_micro']:.4f}" in content
+    # Le résumé d'un repo public, comme ses logs, ne montre aucun titre du dataset.
+    titles = [
+        title for part in (dataset.train, dataset.val, dataset.test, dataset.recent) for title in part.title
+    ]
+    printed = capsys.readouterr().out
+    assert not any(title in text for title in titles for text in (content, printed))
+
+
+def test_the_summary_is_written_when_everything_is_refused(bench, hub_fake, dataset, summary, tmp_path):
+    publish_same_classic(hub_fake, tmp_path, dataset)
+
+    bench.run("--summary", str(summary))
+
+    content = summary.read_text(encoding="utf-8")
+    assert "Aucun modèle accepté" in content
+    assert "**Décision : refusé.** F1 micro récent +0.0000" in content
+    assert "PR :" not in content
+
+
+def test_the_summary_of_a_trial_says_nothing_was_published(bench, hub_fake, dataset, summary):
+    publish_weak_classic(hub_fake, dataset)
+
+    bench.run("--summary", str(summary), "--no-publish")
+
+    content = summary.read_text(encoding="utf-8")
+    assert "Essai (--no-publish) : rien n'a été publié" in content
+    assert "**Décision : accepté.**" in content
+
+
+def test_the_tables_of_the_summary_survive_a_failed_publication(bench, hub_fake, dataset, summary):
+    publish_weak_classic(hub_fake, dataset)
+    hub_fake.failure = ConnectionError("réseau coupé")
+
+    with pytest.raises(SystemExit, match="réseau coupé"):
+        bench.run("--summary", str(summary))
+
+    content = summary.read_text(encoding="utf-8")
+    assert "**Décision : accepté.**" in content
+    assert "PR :" not in content
+
+
+def test_a_summary_that_cannot_be_written_does_not_stop_the_publication(
+    bench, hub_fake, gh_fake, dataset, tmp_path, capsys
+):
+    publish_weak_classic(hub_fake, dataset)
+
+    bench.run("--summary", str(tmp_path / "missing" / "summary.md"))
+
+    assert "le résumé n'a pas pu être écrit" in capsys.readouterr().out
+    assert bench.pinned()["revision"] == hub_fake.head
+    assert len(gh_fake.pull_requests) == 1
 
 
 # --- l'historique ne se réécrit pas ---------------------------------------------------------------
 
 
 def test_a_second_retraining_appends_to_the_history_without_touching_the_first_lines(
-    bench, hub_fake, dataset, tmp_path
+    bench, hub_fake, dataset
 ):
-    publish_same_classic(hub_fake, tmp_path, dataset)
-    bench.run()  # refusé : la ligne reste dans le fichier local
-    bench.repo.commit_all("Keep the refusal line")  # que le mainteneur committe quand il veut
+    publish_weak_classic(hub_fake, dataset)
+    bench.run()
+    bench.repo.merge(bench.repo.branch())
     first = bench.history.read_bytes()
 
-    bench.run()
+    bench.run("--force")  # les mêmes données : aucun progrès
 
     second = bench.history.read_bytes()
     assert second.startswith(first)

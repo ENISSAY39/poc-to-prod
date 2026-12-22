@@ -3,19 +3,26 @@
 > Fichier généré d'après `metrics-history.jsonl` par `tag-suggest-retrain` : ne le modifiez pas à la main.
 > Pour le régénérer : `uv run python -m tag_suggest.history_report`.
 
-Chaque réentraînement du modèle classique, accepté ou refusé, le plus récent en premier. Un modèle
-accepté (ou forcé) est publié sur le HF Hub ; il est déployé quand sa pull request est mergée.
+Deux modèles sont réentraînés : le **modèle classique** (TF-IDF et régression logistique) et
+**DistilBERT** (un BERT distillé, servi en ONNX). Chacun est comparé à son prédécesseur publié et jugé
+seul : une section par modèle, la plus récente en premier.
+
+Un modèle accepté (ou forcé) est publié sur le HF Hub ; il entre dans la révision déployée quand sa pull
+request est mergée. Seules les exécutions qui ont publié au moins un modèle sont ici : le refus d'un modèle
+y est noté quand l'autre a été publié, mais une exécution où tout est refusé n'y laisse aucune trace.
 
 Comment lire les tableaux :
 
 - **F1 micro** : entre 0 et 1, plus haut est meilleur.
 - **Ancien** : le modèle publié au moment du réentraînement. **Nouveau** : le modèle réentraîné.
+- **Référence** : un premier modèle n'a pas d'ancien ; il est comparé au modèle classique, à titre
+  informatif. Aucun seuil de F1 ne lui est appliqué : la décision se prend au merge.
 - **Test historique** : le test set du premier entraînement, figé. **Test récent** : un tirage figé de
   posts des 12 derniers mois.
 - Les lignes « tags du modèle remplacé » ne comptent que les tags que l'ancien modèle connaissait ;
   elles sont informatives et n'entrent pas dans la décision.
 
-## 2026-12-20 17:59 : accepté
+## 2026-12-20 17:59, modèle classique : accepté
 
 - Raison : F1 micro récent +0.2730; F1 micro historique +0.1046 (perte permise : 0.01); pic mémoire 247 Mo (limite 300 Mo)
 - Vocabulaire : 1790 tags (modèle remplacé : 50)

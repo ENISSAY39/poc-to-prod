@@ -1,8 +1,8 @@
 """`docs/historique-modeles.md` : l'historique des réentraînements, lisible, tiré de `metrics-history.jsonl`.
 
 `render` est une fonction pure des lignes de l'historique, qui reste la source de vérité : mêmes lignes,
-même fichier. `tag-suggest-retrain` le réécrit après chaque ligne ajoutée, acceptée ou refusée. Une
-ligne ancienne ou incomplète est rendue avec des `—`, sans erreur.
+même fichier. `tag-suggest-retrain` le réécrit à chaque publication, avec une section par modèle
+réentraîné, refus compris. Une ligne ancienne ou incomplète est rendue avec des `—`, sans erreur.
 
     uv run python -m tag_suggest.history_report    # le régénérer à la main
 """
@@ -26,13 +26,20 @@ HEADER = """\
 > Fichier généré d'après `metrics-history.jsonl` par `tag-suggest-retrain` : ne le modifiez pas à la main.
 > Pour le régénérer : `uv run python -m tag_suggest.history_report`.
 
-Chaque réentraînement du modèle classique, accepté ou refusé, le plus récent en premier. Un modèle
-accepté (ou forcé) est publié sur le HF Hub ; il est déployé quand sa pull request est mergée.
+Deux modèles sont réentraînés : le **modèle classique** (TF-IDF et régression logistique) et
+**DistilBERT** (un BERT distillé, servi en ONNX). Chacun est comparé à son prédécesseur publié et jugé
+seul : une section par modèle, la plus récente en premier.
+
+Un modèle accepté (ou forcé) est publié sur le HF Hub ; il entre dans la révision déployée quand sa pull
+request est mergée. Seules les exécutions qui ont publié au moins un modèle sont ici : le refus d'un modèle
+y est noté quand l'autre a été publié, mais une exécution où tout est refusé n'y laisse aucune trace.
 
 Comment lire les tableaux :
 
 - **F1 micro** : entre 0 et 1, plus haut est meilleur.
 - **Ancien** : le modèle publié au moment du réentraînement. **Nouveau** : le modèle réentraîné.
+- **Référence** : un premier modèle n'a pas d'ancien ; il est comparé au modèle classique, à titre
+  informatif. Aucun seuil de F1 ne lui est appliqué : la décision se prend au merge.
 - **Test historique** : le test set du premier entraînement, figé. **Test récent** : un tirage figé de
   posts des 12 derniers mois.
 - Les lignes « tags du modèle remplacé » ne comptent que les tags que l'ancien modèle connaissait ;
@@ -67,16 +74,18 @@ def render(records: Sequence[dict[str, Any]]) -> str:
 def _section(record: dict[str, Any]) -> list[str]:
     date = record.get("date")
     title = date[:16].replace("T", " ") if date else "date inconnue"
-    model = record.get("model")
-    if model and model != model_card.MODEL:
-        title += f" ({model})"
+    if record.get("model"):
+        title += f", {model_card.label(record['model'])}"
     decision = model_card.verdict(record) if record.get("decision") else "décision non notée"
     reason = " ".join((record.get("reason") or NOT_AVAILABLE).split())  # sur une seule ligne
 
+    reference = record.get("reference")
     vocabulary = record.get("vocabulary") or {}
     tags = NOT_AVAILABLE
     if vocabulary.get("new") is not None:
-        tags = f"{vocabulary['new']} tags (modèle remplacé : {vocabulary.get('old', NOT_AVAILABLE)})"
+        tags = f"{vocabulary['new']} tags"
+        if not reference:
+            tags += f" (modèle remplacé : {vocabulary.get('old', NOT_AVAILABLE)})"
     peak = record.get("memory_peak_mb")
     memory = "non mesuré" if peak is None else f"{peak:.0f} Mo"
     if record.get("published_revision"):
@@ -88,19 +97,33 @@ def _section(record: dict[str, Any]) -> list[str]:
         f"## {title} : {decision}",
         "",
         f"- Raison : {reason}",
+        *_first_model(reference),
         f"- Vocabulaire : {tags}",
         f"- Pic mémoire : {memory}",
         f"- Révision publiée : {revision}",
         "",
-        "| F1 micro | Posts | Ancien | Nouveau | Écart |",
+        f"| F1 micro | Posts | {_compared_to(reference)} | Nouveau | Écart |",
         "|---|--:|--:|--:|--:|",
-        *_rows(record, ""),
+        *_rows({**record, "old": reference} if reference else record, ""),
     ]
     restricted = record.get("restricted_to_published_tags")
     if restricted:
         suffix = f", {restricted.get('tags', NOT_AVAILABLE)} tags du modèle remplacé"
         lines += _rows(restricted, suffix)
     return [*lines, ""]
+
+
+def _first_model(reference: dict[str, Any] | None) -> list[str]:
+    if not reference:
+        return []
+    return [f"- Premier modèle, sans prédécesseur : comparé au {model_card.reference_text(reference)}"]
+
+
+def _compared_to(reference: dict[str, Any] | None) -> str:
+    """Le titre de la colonne à laquelle le nouveau modèle est comparé."""
+    if not reference:
+        return "Ancien"
+    return f"{model_card.label(reference.get('model', NOT_AVAILABLE), capitalized=True)} (référence)"
 
 
 def _rows(scores: dict[str, Any], suffix: str) -> list[str]:

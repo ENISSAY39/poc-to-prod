@@ -25,6 +25,7 @@ from huggingface_hub.errors import (
     RevisionNotFoundError,
 )
 from huggingface_hub.utils import filter_repo_objects
+from retrain_support import keep_temporary_folders
 
 from tag_suggest import dataset_hub, hub, paths, prepare
 from tag_suggest.cli import collect
@@ -32,6 +33,7 @@ from tag_suggest.paths import REPO_ROOT
 
 WEIGHTS_REVISION = "0123456789abcdef0123456789abcdef01234567"
 COMMIT = "fedcba9876543210fedcba9876543210fedcba98"
+OTHER_COMMIT = "11112222333344445555666677778888aaaabbbb"  # une autre révision que celle qui est épinglée
 TOKEN = "hf_not_a_real_token"
 DATASET_REPO = "someone/data"
 
@@ -323,6 +325,21 @@ def test_download_keeps_every_file_of_the_folder(tmp_path, pinned_file, snapshot
     assert sorted(prepare.read_dataset(dest).recent["post_id"]) == [18, 19]  # le test récent est bien relu
 
 
+def test_download_can_fetch_another_revision_than_the_pinned_one(tmp_path, pinned_file, snapshot_calls):
+    before = pinned_file.read_bytes()
+
+    dataset_hub.download(tmp_path / "dataset", pinned_file, OTHER_COMMIT)
+
+    assert [call["revision"] for call in snapshot_calls] == [OTHER_COMMIT]
+    assert pinned_file.read_bytes() == before
+
+
+def test_download_of_a_given_revision_needs_no_pinned_one(tmp_path, pin_file, snapshot_calls):
+    dataset_hub.download(tmp_path / "dataset", pin_file, OTHER_COMMIT)
+
+    assert [call["revision"] for call in snapshot_calls] == [OTHER_COMMIT]
+
+
 def test_download_without_a_pinned_revision_fails_with_a_clear_message(tmp_path, pin_file, snapshot_calls):
     with pytest.raises(hub.HubError, match=r"aucune révision.*dataset.*tag-suggest-dataset publish --pin"):
         dataset_hub.download(tmp_path / "dataset", pin_file)
@@ -372,7 +389,17 @@ def test_download_reports_a_revision_that_does_not_exist(tmp_path, pinned_file, 
 
     monkeypatch.setattr(dataset_hub, "snapshot_download", no_revision)
 
-    with pytest.raises(hub.HubError, match=rf"{COMMIT}.*introuvable"):
+    with pytest.raises(hub.HubError, match=rf"{COMMIT}.*introuvable.*dataset_revision dans models.lock.json"):
+        dataset_hub.download(tmp_path / "dataset", pinned_file)
+
+
+def test_download_reports_an_unreachable_hub(tmp_path, pinned_file, monkeypatch):
+    def offline(**kwargs):
+        raise LocalEntryNotFoundError("offline")
+
+    monkeypatch.setattr(dataset_hub, "snapshot_download", offline)
+
+    with pytest.raises(hub.HubError, match="injoignable"):
         dataset_hub.download(tmp_path / "dataset", pinned_file)
 
 
@@ -394,6 +421,66 @@ def test_download_refuses_a_recent_test_that_does_not_match_the_data_fingerprint
 
     with pytest.raises(hub.HubError, match=r"téléchargé.*révision"):
         dataset_hub.download(tmp_path / "dataset", pinned_file)
+
+
+# --- la révision du Hub contient-elle ces données ? ----------------------------------------------
+
+
+def test_a_published_dataset_is_recognized_by_its_fingerprint(dataset_dir, pinned_file, repo):
+    dataset_hub.publish(dataset_dir, pinned_file)
+
+    dataset_hub.require_published(prepare.read_dataset(dataset_dir).revision, OTHER_COMMIT, pinned_file)
+
+    (download,) = repo.downloads
+    assert download == {"revision": OTHER_COMMIT, "files": ["dataset.json"]}  # pas les titres
+
+
+def test_a_revision_that_holds_other_data_is_refused(dataset_dir, pinned_file, repo):
+    dataset_hub.publish(dataset_dir, pinned_file)
+    published = prepare.read_dataset(dataset_dir).revision
+
+    with pytest.raises(hub.HubError) as error:
+        dataset_hub.require_published("sha256:local", OTHER_COMMIT, pinned_file)
+
+    for text in (OTHER_COMMIT, published, "sha256:local", "tag-suggest-dataset publish"):
+        assert text in str(error.value)
+
+
+@pytest.mark.parametrize("manifest", [None, b"{", b"[]", b"{}"])
+def test_a_revision_without_a_prepared_dataset_is_refused(pinned_file, repo, manifest):
+    repo.files["state/pages.jsonl"] = page(1)  # par exemple le commit d'un `publish-state`
+    if manifest is not None:
+        repo.files["dataset.json"] = manifest
+
+    with pytest.raises(hub.HubError, match="ne contient pas de dataset préparé"):
+        dataset_hub.require_published("sha256:local", OTHER_COMMIT, pinned_file)
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (hf_error(RevisionNotFoundError, 404), rf"{OTHER_COMMIT}.*introuvable"),
+        (hf_error(RepositoryNotFoundError, 404), "accès"),
+        (LocalEntryNotFoundError("offline"), "injoignable"),
+    ],
+)
+def test_a_revision_that_cannot_be_read_is_not_taken_for_good(pinned_file, monkeypatch, error, message):
+    def failing(**kwargs):
+        raise error
+
+    monkeypatch.setattr(dataset_hub, "snapshot_download", failing)
+
+    with pytest.raises(hub.HubError, match=message):
+        dataset_hub.require_published("sha256:local", OTHER_COMMIT, pinned_file)
+
+
+def test_verifying_a_revision_needs_a_token(pinned_file, repo, token):
+    token.value = None
+
+    with pytest.raises(hub.HubError, match=r"vérification.*HF_TOKEN"):
+        dataset_hub.require_published("sha256:local", OTHER_COMMIT, pinned_file)
+
+    assert repo.downloads == []
 
 
 # --- commande --------------------------------------------------------------------------------
@@ -519,10 +606,11 @@ class FakeRepo:
         ignore_patterns=None,
     ):
         assert (repo_id, repo_type, token) == (DATASET_REPO, "dataset", TOKEN)
-        self.downloads.append({"revision": revision})
-        for name in filter_repo_objects(
-            self.files, allow_patterns=allow_patterns, ignore_patterns=ignore_patterns
-        ):
+        names = list(
+            filter_repo_objects(self.files, allow_patterns=allow_patterns, ignore_patterns=ignore_patterns)
+        )
+        self.downloads.append({"revision": revision, "files": names})
+        for name in names:
             path = Path(local_dir) / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(self.files[name])
@@ -650,6 +738,18 @@ def test_publish_state_sends_the_state_and_the_teacher_file_in_one_commit(old_ma
     assert repo.files["state/recent_test_all_tags.jsonl"] == old_machine.recent.read_bytes()
     assert repo.files[TEACHER_NAME] == old_machine.teacher.read_bytes()
     assert pin_file.read_bytes() == before  # rien d'épinglé : la CI et le déploiement ne voient rien
+
+
+def test_a_folder_left_behind_after_the_commit_does_not_hide_the_state_publication(
+    old_machine, pin_file, repo, tmp_path, monkeypatch
+):
+    keep_temporary_folders(monkeypatch, tmp_path / "temporary", "tag-suggest-state-")
+    (tmp_path / "temporary").mkdir()
+
+    publication = old_machine.publish(pin_file, force=True)  # sans comparaison : seul le dossier du commit
+
+    assert publication.revision == "commit-1"
+    assert list((tmp_path / "temporary").glob("tag-suggest-state-*"))  # le dossier est resté là
 
 
 @pytest.mark.parametrize("missing", ["teacher", "recent"])
@@ -851,7 +951,7 @@ def test_download_state_restores_a_new_machine_from_the_latest_revision(
 
     assert new_machine.snapshot() == old_machine.snapshot()
     assert set(written) == {new_machine.pages, new_machine.state, new_machine.recent, new_machine.teacher}
-    assert repo.downloads == [{"revision": None}]  # la dernière, pas celle qui est épinglée
+    assert [call["revision"] for call in repo.downloads] == [None]  # la dernière, pas celle qui est épinglée
     assert not (new_machine.cache / "train.jsonl").exists()
 
 

@@ -1,8 +1,8 @@
-"""Mesure du pic mémoire du modèle classique, dans un processus neuf (ADR-0016).
+"""Mesure du pic mémoire d'un modèle, dans un processus neuf (ADR-0016).
 
-Vrais sous-processus Python et vrai modèle classique entraîné sur trois titres : la mesure doit
-marcher à l'identique sous Linux (`/proc`) et sous Windows (`GetProcessMemoryInfo`), sans dépendance
-en plus. Aucun réseau.
+Vrais sous-processus Python, vrai modèle classique entraîné sur trois titres et BERT ONNX minuscule : la
+mesure doit marcher à l'identique sous Linux (`/proc`) et sous Windows (`GetProcessMemoryInfo`), sans
+dépendance en plus. Aucun réseau.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import sys
 
 import numpy as np
 import pytest
+from tiny_onnx import save_tiny_onnx
 
 from tag_suggest import memory
 from tag_suggest.models.classic import ClassicSuggester
@@ -64,6 +65,15 @@ def test_a_fresh_process_loads_the_artifact_and_processes_all_the_titles(artifac
 
     assert measure.titles == 250
     assert 20 < measure.peak_mb < 1000  # sklearn et numpy chargés : bien au-delà d'un interpréteur vide
+
+
+def test_the_onnx_bert_is_measured_like_in_the_service_without_torch(tmp_path):
+    titles = [f"snake bean number {i}" for i in range(130)]
+
+    measure = memory.measure_peak_memory(save_tiny_onnx(tmp_path / "bert"), titles)
+
+    assert measure.titles == 130
+    assert 20 < measure.peak_mb < 150  # onnxruntime et numpy ; torch seul pèse bien plus
 
 
 def test_the_peak_belongs_to_the_fresh_process_not_to_the_one_that_asks(artifact):
