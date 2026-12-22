@@ -1,3 +1,7 @@
+---
+status: amended by ADR-0018
+---
+
 # Tests sur trois niveaux, CI à chaque push et déploiement continu de `main`
 
 Aucun test n'existe encore dans le repo. Un bon test passe par une interface publique et vérifie un comportement observable (réponse HTTP, erreur levée, suggestion renvoyée), jamais un détail interne. Il ne dépend ni du GPU ni du réseau, sauf les tests d'intégration marqués comme tels. On teste à trois niveaux.
@@ -14,7 +18,7 @@ La CI tourne à chaque push et à chaque PR : installation uv avec cache, lint, 
 
 - **Tout tester avec les vrais modèles** : fidèle, mais lent, et dépendant du GPU et du réseau. Les faux suggesteurs gardent les tests de l'API rapides, et seul le test de fumée charge BERT.
 - **Tester les détails internes (fonctions de lecture du CSV, de tri)** : ces tests casseraient à chaque refactor sans prouver que le contrat tient.
-- **Laisser la CI publier les poids sur le Hub** : la CI n'aurait plus besoin d'une action manuelle, mais elle aurait des droits d'écriture sur le repo modèle. La publication reste manuelle et locale.
+- **Laisser la CI publier les poids sur le Hub** : la CI n'aurait plus besoin d'une action manuelle, mais elle aurait des droits d'écriture sur le repo modèle. La publication reste manuelle et locale. _Amendé par l'ADR-0018 : un workflow à part (`retrain.yml`, environnement `retrain` limité à `main`) publie les poids des modèles acceptés et ouvre une PR, mergée à la main ; la CI (`ci.yml`) reste sans jeton du Hub._
 
 ## Consequences
 
