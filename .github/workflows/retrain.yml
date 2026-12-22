@@ -1,0 +1,208 @@
+# Réentraînement mensuel (ticket #31, ADR-0016) : le 1er du mois à 4 h UTC, ou à la main
+# (Actions > Retrain > Run workflow). Seulement ces deux déclencheurs : jamais sur un push ni une PR.
+#   1. état de la collecte et test récent figé depuis le repo dataset privé (dernière révision)
+#   2. collecte incrémentale (code 3 = incomplète, quota : on continue avec ce qu'on a ; code 1
+#      avec la clé Stack Exchange : un nouvel essai sans elle)
+#   3. état republié aussitôt, puis dataset préparé et publié (rien n'est épinglé ici : c'est la PR
+#      du réentraînement qui épingle la révision du dataset avec les poids)
+#   4. si une PR de réentraînement (branche retrain/...) est encore ouverte : arrêt, en succès
+#   5. tag-suggest-retrain : les modèles acceptés sont publiés sur le Hub et proposés dans une PR,
+#      à merger à la main (le merge déploie). Publication seulement depuis la branche par défaut
+#   6. le résumé rappelle d'approuver les runs de CI de la PR (« Approve workflows to run »)
+# Les données sont publiées à chaque exécution, même pendant un essai (publish décoché).
+# Secrets de l'environnement retrain (limité à main) : HF_TOKEN (jeton à portée fine, lecture et
+# écriture sur le repo dataset et le repo des poids) et STACKEXCHANGE_KEY (facultatif). Chaque secret
+# n'est donné qu'aux étapes qui s'en servent. Aucun titre de question n'est affiché par les commandes.
+name: Retrain
+
+on:
+  schedule:
+    - cron: "0 4 1 * *"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publier les modèles acceptés et ouvrir la PR (décoché : essai, --no-publish)"
+        type: boolean
+        default: true
+      models:
+        description: "Modèles à réentraîner"
+        type: choice
+        default: classic bert
+        options:
+          - classic bert
+          - classic
+          - bert
+
+concurrency:
+  group: retrain
+  cancel-in-progress: false # ne jamais couper un réentraînement (ni une publication) en cours
+
+env:
+  UV_FROZEN: "1" # uv run ne modifie jamais uv.lock
+  PYTHONUNBUFFERED: "1" # les logs arrivent au fil de l'entraînement
+  PYTHONUTF8: "1" # sorties en UTF-8 (la révision est lue dans un message accentué)
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  HF_HUB_DISABLE_PROGRESS_BARS: "1"
+  TOKENIZERS_PARALLELISM: "false"
+
+defaults:
+  run:
+    shell: bash # bash -eo pipefail : une commande qui échoue dans un tube fait échouer l'étape
+
+jobs:
+  retrain:
+    name: Collecte, dataset et réentraînement
+    runs-on: ubuntu-latest
+    environment: retrain
+    # Sous le plafond de 6 h d'un job : DistilBERT prend environ 2,5 h sur un runner (étape 3 du #31).
+    timeout-minutes: 340
+    permissions:
+      contents: write # pousser la branche retrain/...
+      pull-requests: write # ouvrir la PR
+    env:
+      # Sous schedule, les entrées sont vides : publier (`inputs.publish == false` serait vrai sous
+      # schedule, car `null == false` est vrai dans les expressions).
+      PUBLISH: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
+    steps:
+      # Branche locale (pas de HEAD détaché) : tag-suggest-retrain vérifie qu'il est sur --base et
+      # crée sa branche à partir d'elle. Les identifiants restent dans la config Git du dépôt : le
+      # push de la branche retrain/... en a besoin. Un clone superficiel suffit (aucun historique lu ;
+      # le distant a déjà le commit parent de celui qui est poussé).
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+
+      - name: Identité Git du job
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - uses: astral-sh/setup-uv@v10.4.2 # setup-uv ne publie pas de tag majeur v10
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Installer les dépendances (torch CPU sous Linux)
+        run: uv sync --frozen
+
+      - name: Télécharger l'état de la collecte (dernière révision du repo dataset)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run tag-suggest-dataset download-state
+
+      - name: Collecter les nouvelles questions
+        env:
+          STACKEXCHANGE_KEY: ${{ secrets.STACKEXCHANGE_KEY }}
+        run: |
+          collect() {
+            if uv run tag-suggest-collect --incremental; then code=0; else code=$?; fi
+          }
+          collect
+          # Code 1 avec une clé : elle est peut-être refusée ou expirée. Un seul nouvel essai, sans
+          # elle (une clé absente ou vide donne le quota réduit de 300 requêtes par jour).
+          if [ "$code" = 1 ] && [ -n "$STACKEXCHANGE_KEY" ]; then
+            echo "::warning title=Clé Stack Exchange refusée ?::échec de la collecte avec STACKEXCHANGE_KEY (clé refusée ou expirée ?) : nouvel essai sans clé"
+            echo "Collecte : échec avec la clé STACKEXCHANGE_KEY (refusée ou expirée ?), relancée sans clé (300 requêtes par jour). Renouvelez la clé." >> "$GITHUB_STEP_SUMMARY"
+            unset STACKEXCHANGE_KEY
+            collect
+          fi
+          case "$code" in
+            0) ;;
+            3)
+              echo "::warning title=Collecte incomplète::quota épuisé ou API indisponible : la suite reprendra au prochain lancement"
+              echo "Collecte incomplète (code 3) : le dataset est préparé avec ce qui a été collecté." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) exit "$code" ;;
+          esac
+
+      - name: Publier l'état de la collecte
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run tag-suggest-dataset publish-state
+
+      - name: Télécharger le modèle classique publié (test historique)
+        # Sans token : le repo des poids est public. Hors du repo : lab1/artifacts n'est pas suivi.
+        run: uv run tag-suggest-download --model classic --dest "$RUNNER_TEMP/reference"
+
+      - name: Préparer le dataset
+        run: uv run tag-suggest-prepare --reference "$RUNNER_TEMP/reference/classic"
+
+      - name: Publier le dataset
+        id: publish
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          log="$RUNNER_TEMP/dataset-publish.log"
+          uv run tag-suggest-dataset publish | tee "$log"
+          # La ligne « Révision du Hub : <sha> » de tag-suggest-dataset publish.
+          prefix='Révision du Hub : '
+          revision="$(sed -n "s/^${prefix}\([0-9a-f]\{40\}\)\$/\1/p" "$log" | tail -n 1)"
+          if [ -z "$revision" ]; then
+            echo "::error title=Révision introuvable::la révision du dataset publié n'est pas dans la sortie de tag-suggest-dataset publish"
+            exit 1
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Chercher une PR de réentraînement ouverte
+        id: open-pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.publish.outputs.revision }}
+        run: |
+          # Les PR venues d'un fork ne comptent pas : seules celles du dépôt bloquent.
+          branches="$(gh pr list --state open --limit 1000 --json headRefName,isCrossRepository \
+            --jq '.[] | select(.isCrossRepository == false and (.headRefName | startswith("retrain/"))) | .headRefName')"
+          if [ -n "$branches" ]; then
+            echo "open=true" >> "$GITHUB_OUTPUT"
+            branches="$(echo "$branches" | tr '\n' ' ')"
+            echo "PR de réentraînement encore ouverte (${branches% }) : données publiées (révision $REVISION du dataset), pas d'entraînement. Mergez-la ou fermez-la avant le prochain lancement." >> "$GITHUB_STEP_SUMMARY"
+            echo "PR ouverte (${branches% }) : pas d'entraînement"
+          else
+            echo "open=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Réentraîner, publier et proposer la PR
+        id: retrain
+        if: steps.open-pr.outputs.open == 'false'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          MODELS: ${{ inputs.models }} # vide sous schedule : les deux modèles
+          BASE: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REVISION: ${{ steps.publish.outputs.revision }}
+        run: |
+          case "$MODELS" in
+            "" | "classic bert") models=(classic bert) ;;
+            classic) models=(classic) ;;
+            bert) models=(bert) ;;
+            *) echo "::error::entrée models inconnue : $MODELS"; exit 1 ;;
+          esac
+          case "$PUBLISH" in
+            true) trial=() ;;
+            false) trial=(--no-publish) ;;
+            *) echo "::error::entrée publish inattendue : $PUBLISH"; exit 1 ;;
+          esac
+          # La PR vise --base : on ne publie que depuis la branche par défaut (un essai, partout).
+          if [ "$PUBLISH" = true ] && [ "$BASE" != "$DEFAULT_BRANCH" ]; then
+            echo "::error title=Publication refusée::on ne publie que depuis $DEFAULT_BRANCH, pas depuis $BASE : relancez depuis $DEFAULT_BRANCH, ou décochez publish pour un essai"
+            exit 1
+          fi
+          uv run tag-suggest-retrain \
+            --models "${models[@]}" \
+            --dataset-revision "$REVISION" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --base "$BASE" \
+            "${trial[@]}"
+
+      # Une PR ouverte avec GITHUB_TOKEN crée des runs pull_request en attente d'approbation.
+      - name: Rappeler d'approuver la CI de la PR
+        if: steps.retrain.outcome == 'success' && env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url="$(gh pr list --state open --limit 1000 --json headRefName,isCrossRepository,url \
+            --jq '[.[] | select(.isCrossRepository == false and (.headRefName | startswith("retrain/"))) | .url] | first // empty')"
+          if [ -n "$url" ]; then
+            echo "PR de réentraînement : $url. Cliquez « Approve workflows to run » sur la PR pour lancer la CI, puis mergez-la à la main." >> "$GITHUB_STEP_SUMMARY"
+          fi
