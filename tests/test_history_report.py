@@ -5,6 +5,8 @@ Les lignes sont écrites ici : rien n'est lu dans le dépôt du projet.
 
 from __future__ import annotations
 
+import pytest
+
 from tag_suggest import history, history_report
 
 
@@ -50,13 +52,67 @@ def test_the_newest_retraining_comes_first():
     assert report.index("## 2026-01-05 09:30") < report.index("## 2025-11-02 10:00")
 
 
+def test_each_section_names_its_model():
+    date = "2026-01-05T09:30:00+01:00"
+
+    report = history_report.render(
+        [line(date, "accepted", published_revision="abc123"), line(date, "refused", model="bert")]
+    )
+
+    classic = section(report, "2026-01-05 09:30, modèle classique")
+    assert classic.startswith("2026-01-05 09:30, modèle classique : accepté\n")
+    assert "`abc123`" in classic
+    bert = section(report, "2026-01-05 09:30, DistilBERT")
+    assert bert.startswith("2026-01-05 09:30, DistilBERT : refusé\n")
+    assert "aucune (modèle non publié)" in bert
+
+
+def test_the_report_says_that_a_run_where_everything_is_refused_leaves_no_trace():
+    header = " ".join(history_report.render([]).split())
+
+    assert "Seules les exécutions qui ont publié au moins un modèle sont ici" in header
+
+
+@pytest.mark.parametrize(
+    ("candidate", "which"), [(True, "celui publié avec lui"), (False, "celui déjà publié")]
+)
+def test_a_first_model_is_compared_to_the_classic_model_and_the_report_says_so(candidate, which):
+    reference = {
+        "model": "classic",
+        "candidate": candidate,
+        "historical_test": scores(0.12),
+        "recent_test": scores(0.19),
+    }
+
+    report = history_report.render(
+        [
+            line(
+                "2026-01-05T09:30:00+01:00",
+                "accepted",
+                model="bert",
+                old=None,
+                reference=reference,
+                vocabulary={"old": None, "new": 1790},
+            )
+        ]
+    )
+
+    part = section(report, "2026-01-05")
+    assert part.startswith("2026-01-05 09:30, DistilBERT : premier modèle, sans prédécesseur\n")
+    assert "sans prédécesseur" in part and which in part
+    assert "Vocabulaire : 1790 tags\n" in part
+    assert "| F1 micro | Posts | Modèle classique (référence) | Nouveau | Écart |" in part
+    assert "| Test historique | 386 | 0.1200 | 0.1500 | +0.0300 |" in part
+    assert "| Test récent | 2000 | 0.1900 | 0.1800 | -0.0100 |" in part
+
+
 def test_each_retraining_gives_its_decision_scores_memory_and_published_revision():
     report = history_report.render(
         [line("2026-01-05T09:30:00+01:00", "accepted", published_revision="c18023a0ffff")]
     )
 
     part = section(report, "2026-01-05")
-    assert part.startswith("2026-01-05 09:30 : accepté\n")
+    assert part.startswith("2026-01-05 09:30, modèle classique : accepté\n")
     assert "Raison : une raison" in part
     assert "1790 tags (modèle remplacé : 50)" in part
     assert "247 Mo" in part
@@ -75,10 +131,10 @@ def test_a_refused_and_a_forced_retraining_are_told_apart():
     )
 
     refused = section(report, "2026-01-01")
-    assert refused.startswith("2026-01-01 10:00 : refusé\n")
+    assert refused.startswith("2026-01-01 10:00, modèle classique : refusé\n")
     assert "aucune (modèle non publié)" in refused
     forced = section(report, "2026-01-02")
-    assert forced.startswith("2026-01-02 10:00 : refusé, publié avec --force\n")
+    assert forced.startswith("2026-01-02 10:00, modèle classique : refusé, publié avec --force\n")
     assert "`abc123`" in forced
 
 

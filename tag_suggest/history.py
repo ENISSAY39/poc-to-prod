@@ -1,6 +1,7 @@
 """Historique des métriques (ADR-0016) : un fichier JSON Lines versionné dans le repo.
 
-Une ligne par modèle et par réentraînement, acceptée ou refusée. Le fichier ne grossit que par ajout :
+Une ligne par modèle réentraîné, refus compris, pour chaque exécution qui publie au moins un modèle ; une
+exécution où tout est refusé n'en écrit aucune. Le fichier ne grossit que par ajout :
 les lignes passées gardent leurs octets (le fichier est dans Git, un diff ne doit montrer que du neuf).
 Les octets sont écrits tels quels, avec `\\n` comme fin de ligne sur toutes les plateformes.
 """

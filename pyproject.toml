@@ -23,6 +23,10 @@ dependencies = [
     "streamlit>=1.40",
     # Poids des modèles sur le HF Hub
     "huggingface-hub>=2.4",
+    # DistilBERT servi en ONNX int8, sans torch (onnx ne sert qu'à l'export)
+    "onnxruntime>=1.32",
+    "tokenizers>=0.23",
+    "onnx>=1.24",
 ]
 
 [project.scripts]

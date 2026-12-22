@@ -14,6 +14,11 @@ Format commun : un post par ligne, colonnes `post_id` (entier), `date` (ISO 8601
 Deux test sets figés, jamais utilisés à l'entraînement ni à la validation : le test historique
 (les posts du test set du premier entraînement, désignés par leurs identifiants) et le test récent
 (des posts récents de l'API, tirés une fois par `tag-suggest-collect`, désignés par leurs identifiants).
+
+Une **réserve** s'y ajoute : 20 % des nouveaux posts (ceux que la collecte incrémentale a ramenés après
+l'instant de départ du test récent figé) restent hors entraînement et validation, pour renouveler un
+jour le test récent à la main. Le tirage est le hachage de l'identifiant du post : le même post est
+toujours réservé, ou jamais, quels que soient les autres posts, leur ordre et la graine du découpage.
 """
 
 from __future__ import annotations
@@ -54,6 +59,9 @@ DEFAULT_VAL_FRACTION = 0.1  # part de la validation dans ce qui reste une fois l
 DEFAULT_MIN_TAG_EXAMPLES = 10  # posts d'entraînement qu'un tag doit avoir pour entrer au vocabulaire
 # Des types de question (ouvertes, ajoutés par Stack Overflow en 2025), pas des technologies.
 DEFAULT_EXCLUDED_TAGS = ("advice", "best-practices", "tooling-recommendation")
+DEFAULT_RESERVE_FRACTION = 0.2  # part des nouveaux posts gardée hors entraînement et validation
+RESERVE_SALT = "tag-suggest-reserve-v1"  # change le tirage s'il change : ne pas y toucher sans raison
+RESERVE_BUCKETS = 1_000_000
 
 
 class PrepareError(Exception):
@@ -67,7 +75,8 @@ class PreparedDataset(data.Dataset):
     `recent` est le test récent figé (vide pour un dataset préparé sans collecte). `seed` est la
     graine du découpage entraînement / validation. `report` compte ce que la préparation a lu et
     écarté (aucun contenu de post). `min_tag_examples` est le seuil dont vient le vocabulaire,
-    `None` pour un dataset de version 1 ou 2 (vocabulaire imposé).
+    `None` pour un dataset de version 1 ou 2 (vocabulaire imposé). `reserved` décrit les nouveaux
+    posts mis en réserve (absents de toutes les parties).
     """
 
     seed: int
@@ -76,6 +85,8 @@ class PreparedDataset(data.Dataset):
     recent: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=COLUMNS))
     min_tag_examples: int | None = None
     excluded_tags: list[str] = field(default_factory=list)
+    # La réserve (`fraction`, `after`, `count`, `post_ids`), `None` si la préparation n'en faisait pas.
+    reserved: dict | None = None
 
 
 def normalize_title(title: str) -> str:
@@ -163,12 +174,26 @@ def read_api_posts(cache_dir: str | Path) -> pd.DataFrame:
         raise PrepareError(f"cache de collecte illisible : {error}") from None
 
 
+def read_collection_start(cache_dir: str | Path) -> str | None:
+    """L'instant de départ de la collecte (fin du test récent figé), `None` sans `state.json`."""
+    try:
+        return stackexchange.read_anchor(cache_dir)
+    except stackexchange.CollectError as error:
+        raise PrepareError(f"état de la collecte illisible : {error}") from None
+
+
 def read_recent_test(path: str | Path) -> pd.DataFrame:
     """Lit le test récent figé (`data/recent_test.jsonl`) dans le format commun."""
     try:
         return _from_records(stackexchange.read_recent_test(path), "api")
     except (stackexchange.CollectError, KeyError, TypeError) as error:
         raise PrepareError(f"{path} est illisible : {error}") from None
+
+
+def is_reserved(post_id: int, fraction: float) -> bool:
+    """Ce post fait-il partie de la réserve ? Une fonction de son seul identifiant (hachage stable)."""
+    digest = hashlib.sha256(f"{RESERVE_SALT}:{int(post_id)}".encode()).digest()
+    return int.from_bytes(digest[:8], "big") % RESERVE_BUCKETS < fraction * RESERVE_BUCKETS
 
 
 def prepare_dataset(
@@ -180,6 +205,8 @@ def prepare_dataset(
     recent_test_ids: Collection[int] = (),
     min_tag_examples: int = DEFAULT_MIN_TAG_EXAMPLES,
     excluded_tags: Collection[str] = DEFAULT_EXCLUDED_TAGS,
+    reserve_after: str | None = None,
+    reserve_fraction: float = DEFAULT_RESERVE_FRACTION,
 ) -> PreparedDataset:
     """Prépare le dataset à partir de posts au format commun (toutes sources concaténées).
 
@@ -193,9 +220,16 @@ def prepare_dataset(
     posts, sans ceux de `excluded_tags`. Chaque partie, tests compris, est restreinte à ce
     vocabulaire ; les posts qui n'y gardent aucun tag sont exclus. Un post du test historique ne peut
     pas l'être (c'est une erreur : le test doit rester le même d'un réentraînement à l'autre).
+
+    Avec `reserve_after` (l'instant de départ de la collecte, `AAAA-MM-JJTHH:MM:SSZ`), une part
+    `reserve_fraction` des posts de l'API plus récents que lui est mise en réserve, après le
+    dédoublonnage et avant le découpage : elle n'est ni dans l'entraînement, ni dans la validation, ni
+    dans le vocabulaire. Les posts des test sets ne sont jamais réservés.
     """
     if min_tag_examples < 1:
         raise PrepareError(f"le seuil d'exemples par tag doit valoir au moins 1 (reçu {min_tag_examples})")
+    if not 0.0 <= reserve_fraction <= 1.0:
+        raise PrepareError(f"la part de posts réservés doit être entre 0 et 1 (reçu {reserve_fraction})")
     excluded = set(excluded_tags)
     posts = posts.assign(
         tags=[list(dict.fromkeys(tag for tag in tags if tag not in excluded)) for tags in posts["tags"]]
@@ -211,6 +245,21 @@ def prepare_dataset(
     keep = ~rest["post_id"].duplicated() & ~titles.duplicated() & ~titles.isin(test_titles)
     rest = rest[keep].sort_values("post_id").reset_index(drop=True)
     n_duplicates = n_rest - len(rest)
+
+    reserved = None
+    if reserve_after is not None:
+        # Les dates de l'API ont la forme `AAAA-MM-JJTHH:MM:SSZ` : l'ordre des textes est celui du temps.
+        newer = rest["date"].map(lambda date: isinstance(date, str) and date > reserve_after).astype(bool)
+        picked = rest["post_id"].map(lambda post_id: is_reserved(post_id, reserve_fraction)).astype(bool)
+        chosen = (rest["source"] == "api") & newer & picked
+        reserved_ids = sorted(int(post_id) for post_id in rest[chosen]["post_id"])
+        rest = rest[~chosen].reset_index(drop=True)
+        reserved = {
+            "fraction": reserve_fraction,
+            "after": reserve_after,
+            "count": len(reserved_ids),
+            "post_ids": reserved_ids,
+        }
 
     order = np.random.default_rng(seed).permutation(len(rest))
     n_val = int(len(rest) * val_fraction)
@@ -254,6 +303,7 @@ def prepare_dataset(
         revision=_revision({name: _serialize(part) for name, part in parts.items()}, vocabulary),
         min_tag_examples=min_tag_examples,
         excluded_tags=sorted(excluded),
+        reserved=reserved,
     )
 
 
@@ -318,6 +368,8 @@ def write_dataset(dataset: PreparedDataset, directory: str | Path) -> Path:
         "counts": {name: len(getattr(dataset, name)) for name in PART_FILES},
         "report": dataset.report,
     }
+    if dataset.reserved is not None:
+        manifest["reserved"] = dataset.reserved
     text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
     (directory / MANIFEST_FILE).write_bytes(text.encode("utf-8"))
     return directory
@@ -366,4 +418,5 @@ def read_dataset(directory: str | Path) -> PreparedDataset:
         revision=manifest["revision"],
         min_tag_examples=rule[0],
         excluded_tags=rule[1],
+        reserved=manifest.get("reserved"),
     )

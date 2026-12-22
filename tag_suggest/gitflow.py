@@ -56,6 +56,20 @@ class Checkout:
         git(self.top, "push", "-u", remote, branch)
 
 
+def require_identity(directory: str | Path) -> None:
+    """Échoue si Git n'a pas de nom ou d'e-mail à mettre dans un commit : mieux vaut le savoir avant
+    d'entraîner. `git var` applique les mêmes règles que `git commit`, et ne change rien."""
+    for variable in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+        try:
+            git(directory, "var", variable)
+        except GitError as error:
+            reason = str(error).splitlines()[-1]  # avant, Git donne ses propres conseils
+            raise GitError(
+                f"Git n'a pas d'identité pour committer ({reason}). Donnez-la-lui, puis relancez :\n"
+                '  git config user.name "Votre nom"\n  git config user.email "vous@example.com"'
+            ) from None
+
+
 def require_clean(files: Sequence[str | Path], base: str) -> Checkout:
     """Le dépôt des `files`, s'il est sur `base` et qu'aucun de ces fichiers n'a de modification.
 
@@ -96,7 +110,7 @@ def require_clean(files: Sequence[str | Path], base: str) -> Checkout:
         raise GitError(
             "des fichiers que la commande committe ont des modifications non committées :\n  "
             + "\n  ".join(modified)
-            + "\ncommittez-les (par exemple ce qu'a laissé un réentraînement refusé) ou annulez-les "
+            + "\ncommittez-les (par exemple ce qu'a laissé une publication interrompue) ou annulez-les "
             "(git restore), puis relancez : la commande ne committe que ses fichiers, sans les vôtres"
         )
     return Checkout(top=top, paths=tuple(paths))

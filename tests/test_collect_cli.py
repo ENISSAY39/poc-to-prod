@@ -263,6 +263,150 @@ def test_a_pool_too_small_for_the_recent_test_is_reported(folders, capsys):
     assert "25 posts sur 40" in capsys.readouterr().out
 
 
+# --- collecte incrémentale (`--incremental`) -------------------------------------------------------
+
+LATER = NOW + timedelta(days=8)  # l'instant de départ + 1 jour, plus les 7 jours de tags à stabiliser
+INCREMENTAL = ["--target", "300", "--recent-size", "0"]
+PAGES_FOR_A_DAY = 15
+
+
+def run_later(folders, api, *extra, now=LATER):
+    collect_cli.main(
+        ["--cache-dir", str(folders["cache"]), "--recent-test", str(folders["recent"]), *extra],
+        transport=api.transport,
+        now=now,
+        sleep=lambda seconds: None,
+    )
+
+
+def exit_later(folders, api, *extra):
+    with pytest.raises(SystemExit) as exit_:
+        run_later(folders, api, *extra)
+    return exit_.value.code
+
+
+@pytest.fixture
+def years_done(folders):
+    run(folders, FakeStackExchange(), *INCREMENTAL)
+
+
+def test_the_incremental_option_collects_the_questions_posted_since_the_starting_moment(
+    folders, years_done, capsys
+):
+    api = FakeStackExchange()
+
+    run_later(folders, api, *INCREMENTAL, "--incremental")  # complète : rend la main, code 0
+
+    assert len(api.calls) == PAGES_FOR_A_DAY
+    assert "2012-06-16T12:00:00Z" in capsys.readouterr().out  # jusqu'où la collecte est allée
+    assert stackexchange.read_posts(folders["cache"], "i:")
+
+
+def test_without_the_incremental_option_a_complete_collection_stays_as_it_is(folders, years_done):
+    api = FakeStackExchange()
+
+    run_later(folders, api, *INCREMENTAL)
+
+    assert api.calls == []
+
+
+def test_the_incremental_mode_is_off_by_default_and_documented_in_the_help(capsys):
+    with pytest.raises(SystemExit):
+        collect_cli.main(["--help"])
+
+    out = capsys.readouterr().out
+    assert "--incremental" in out and "--stable-days" in out
+
+
+def test_a_complete_incremental_run_that_has_nothing_to_do_exits_with_code_0(folders, years_done):
+    api = FakeStackExchange()
+
+    run_later(folders, api, *INCREMENTAL, "--incremental", now=NOW + timedelta(days=3))
+
+    assert api.calls == []
+
+
+def test_an_incremental_run_stopped_by_max_requests_exits_with_the_resume_code_and_resumes(
+    folders, years_done, capsys
+):
+    api = FakeStackExchange()
+
+    code = exit_later(folders, api, *INCREMENTAL, "--incremental", "--max-requests", "4")
+
+    assert code == collect_cli.EXIT_RESUME == 3
+    assert len(api.calls) == 4 and "4 requêtes" in capsys.readouterr().out
+    resumed = FakeStackExchange()
+    run_later(folders, resumed, *INCREMENTAL, "--incremental")
+    assert len(resumed.calls) == PAGES_FOR_A_DAY - 4  # les 4 pages sauvées ne sont pas refaites
+
+
+def test_an_incremental_run_stopped_by_the_quota_exits_with_the_resume_code(folders, years_done, capsys):
+    code = exit_later(folders, FakeStackExchange(daily_quota=2), *INCREMENTAL, "--incremental")
+
+    assert code == collect_cli.EXIT_RESUME
+    captured = capsys.readouterr()
+    assert "quota" in captured.err.lower() and "relancez" in captured.err
+    resumed = FakeStackExchange()
+    run_later(folders, resumed, *INCREMENTAL, "--incremental")
+    assert len(resumed.calls) == PAGES_FOR_A_DAY - 2
+
+
+def test_a_network_failure_or_ctrl_c_during_an_incremental_run_exits_with_the_resume_code(
+    folders, years_done, capsys
+):
+    for failure in ({"fail_on": {3}}, {"interrupt_on": {3}}):
+        api = FakeStackExchange(**failure)
+        assert exit_later(folders, api, *INCREMENTAL, "--incremental") == collect_cli.EXIT_RESUME
+        assert "relancez" in capsys.readouterr().err.lower()
+    resumed = FakeStackExchange()
+    run_later(folders, resumed, *INCREMENTAL, "--incremental")
+    assert len(resumed.calls) == PAGES_FOR_A_DAY - 4  # 2 pages sauvées à chaque panne
+
+
+def test_a_refusal_of_the_api_during_an_incremental_run_exits_with_the_error_code(folders, years_done):
+    api = FakeStackExchange(refuse=(400, 400, "bad_parameter", "key is not valid"))
+
+    code = exit_later(folders, api, *INCREMENTAL, "--incremental")
+
+    assert code == collect_cli.EXIT_ERROR
+    assert len(api.calls) == 1
+
+
+def test_the_key_is_not_printed_nor_written_by_an_incremental_run(folders, years_done, monkeypatch, capsys):
+    monkeypatch.setenv("STACKEXCHANGE_KEY", SECRET)
+    api = FakeStackExchange()
+
+    run_later(folders, api, *INCREMENTAL, "--incremental")
+
+    assert {call["key"] for call in api.calls} == {SECRET}
+    captured = capsys.readouterr()
+    assert SECRET not in captured.out + captured.err
+    for path in folders["cache"].iterdir():
+        assert SECRET.encode() not in path.read_bytes()
+
+
+def test_the_incremental_mode_never_asks_a_question(folders, years_done, monkeypatch):
+    def refuse_to_ask(*args, **kwargs):
+        raise AssertionError("la collecte ne doit rien demander")
+
+    monkeypatch.setattr("builtins.input", refuse_to_ask)
+    monkeypatch.setattr("sys.stdin", None)
+
+    run_later(folders, FakeStackExchange(), *INCREMENTAL, "--incremental")
+
+
+def test_negative_stable_days_are_invalid_arguments(folders, years_done):
+    assert exit_later(folders, FakeStackExchange(), "--incremental", "--stable-days", "-1") == 2
+
+
+def test_the_stable_days_are_an_option(folders, years_done):
+    api = FakeStackExchange()
+
+    run_later(folders, api, *INCREMENTAL, "--incremental", "--stable-days", "3", now=NOW + timedelta(days=4))
+
+    assert len(api.calls) == PAGES_FOR_A_DAY  # 4 jours - 3 jours = 1 jour à collecter
+
+
 def test_collecting_does_not_import_the_models():
     code = (
         "import sys\n"

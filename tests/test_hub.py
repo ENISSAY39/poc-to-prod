@@ -5,10 +5,15 @@ nos commandes leur demandent, pas ce que le Hub répond.
 """
 
 import json
+from types import SimpleNamespace
 
 import pytest
+from huggingface_hub.errors import HfHubHTTPError, RepositoryNotFoundError
+from retrain_support import WEIGHTS_REVISION, keep_temporary_folders
+from tiny_onnx import save_tiny_onnx
 
 from tag_suggest import hub
+from tag_suggest.models import load_artifact
 
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 
@@ -327,3 +332,163 @@ def test_publishing_the_weights_with_pin_keeps_the_dataset_fields(tmp_path, uplo
 
     assert hub.pinned_revision(pin_file) == REVISION
     assert hub.read_dataset_pin(pin_file) == hub.DatasetPin("someone/data", DATASET_REVISION)
+
+
+# --- un modèle remplacé par un autre type ne laisse pas d'anciens fichiers ---------------------
+
+
+def test_publishing_an_onnx_bert_removes_the_old_weights_and_nothing_else(tmp_path, hub_fake):
+    for path in ("bert/model.safetensors", "bert/config.json", "bert/sub/old.txt", "classic/model.joblib"):
+        target = hub_fake.published / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"old")
+    (hub_fake.published / "README.md").write_bytes(b"card")
+    save_tiny_onnx(tmp_path / "artifacts" / "bert")
+    pin_file = write_pin(tmp_path / "models.lock.json", revision=WEIGHTS_REVISION)
+
+    hub.publish("bert", tmp_path / "artifacts", pin_file, pin=True)
+
+    onnx_files = {"bert/manifest.json", "bert/model.onnx", "bert/tokenizer.json"}
+    assert set(hub_fake.tree) == {"README.md", "classic/model.joblib"} | onnx_files
+
+    # Et le téléchargement habituel suffit : ce qu'il ramène se charge et suggère.
+    dest = hub.download(tmp_path / "downloaded", pin_file, models=["bert"])
+    assert {p.name for p in (dest / "bert").iterdir()} == {"manifest.json", "model.onnx", "tokenizer.json"}
+    assert load_artifact(dest / "bert").suggest(["snake"], 1)[0][0][0] == "python"
+
+
+# --- plusieurs modèles en un commit : la révision épinglée, plus les modèles publiés -------------
+
+PINNED_BERT = {"bert/manifest.json": b"old manifest", "bert/sub/weights.bin": b"old weights"}
+
+
+@pytest.fixture
+def pinned_repo(tmp_path, hub_fake):
+    """Une révision épinglée avec les deux modèles, puis une tête de repo dont le BERT est un autre."""
+    for path, content in {"classic/model.joblib": b"old classic", **PINNED_BERT}.items():
+        target = hub_fake.published / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    hub_fake.upload_folder(folder_path=save_tiny_onnx(tmp_path / "other"), path_in_repo="bert")
+    hub_fake.uploads.clear()
+    return write_pin(tmp_path / "models.lock.json", revision=WEIGHTS_REVISION)
+
+
+def folder(tree: dict[str, bytes], model: str) -> dict[str, bytes]:
+    return {path: content for path, content in tree.items() if path.startswith(f"{model}/")}
+
+
+def test_publishing_one_model_gives_the_other_back_as_it_is_at_the_pinned_revision(
+    pinned_repo, hub_fake, valid_artifact
+):
+    directory, loaded = valid_artifact
+
+    revision = hub.publish_models({"classic": directory}, card="fiche", pin_path=pinned_repo)
+
+    assert revision == hub_fake.head
+    assert hub_fake.tree == {"classic/manifest.json": b"{}", "README.md": b"fiche", **PINNED_BERT}
+    (upload,) = hub_fake.uploads  # un seul commit, sans les fichiers que la tête du repo avait en plus
+    assert upload["deleted"] == ["bert/model.onnx", "bert/tokenizer.json", "classic/model.joblib"]
+    assert upload["commit_message"] == "Publish the classic artifact and the model card"
+    assert loaded == [directory]  # le modèle remis tel quel n'est pas rouvert
+
+
+def test_a_model_absent_from_the_pinned_revision_is_absent_from_the_new_one(
+    tmp_path, hub_fake, valid_artifact
+):
+    (hub_fake.published / "classic").mkdir()
+    (hub_fake.published / "classic" / "model.joblib").write_bytes(b"old classic")
+    hub_fake.upload_folder(folder_path=save_tiny_onnx(tmp_path / "other"), path_in_repo="bert")
+    pin_file = write_pin(tmp_path / "models.lock.json", revision=WEIGHTS_REVISION)
+
+    hub.publish_models({"classic": valid_artifact[0]}, pin_path=pin_file)
+
+    assert set(hub_fake.tree) == {"classic/manifest.json"}
+
+
+def test_without_a_pinned_revision_the_other_model_stays_as_it_is_in_the_repo(
+    pinned_repo, hub_fake, valid_artifact
+):
+    write_pin(pinned_repo, revision=None)
+    before = folder(hub_fake.tree, "bert")
+
+    hub.publish_models({"classic": valid_artifact[0]}, pin_path=pinned_repo)
+
+    assert folder(hub_fake.tree, "bert") == before
+    assert hub_fake.downloads == []
+
+
+def test_a_folder_left_behind_after_the_commit_does_not_hide_the_publication(
+    pinned_repo, hub_fake, valid_artifact, tmp_path, monkeypatch
+):
+    keep_temporary_folders(monkeypatch, tmp_path, "tag-suggest-publish-")
+
+    revision = hub.publish_models({"classic": valid_artifact[0]}, pin_path=pinned_repo)
+
+    assert revision == hub_fake.head  # le commit est fait : sa révision est rendue
+    assert list(tmp_path.glob("tag-suggest-publish-*"))  # le dossier est resté là
+
+
+def test_publishing_every_model_downloads_nothing(pinned_repo, hub_fake, valid_artifact):
+    directory, _ = valid_artifact
+
+    hub.publish_models({"classic": directory, "bert": directory}, pin_path=pinned_repo)
+
+    assert set(hub_fake.tree) == {"classic/manifest.json", "bert/manifest.json"}
+    assert hub_fake.downloads == []
+
+
+# --- le droit d'écrire dans le repo des poids ---------------------------------------------------------
+
+
+def http_error(error_class, status):
+    """Une erreur du Hub, construite sans réseau."""
+    response = SimpleNamespace(status_code=status, headers={}, text="", request=SimpleNamespace())
+    return error_class(f"{status} Client Error", response=response)
+
+
+def test_the_write_access_is_checked_on_the_pinned_weights_repo(tmp_path, hub_fake):
+    pin_file = write_pin(tmp_path / "models.lock.json", repo_id="someone/weights")
+
+    hub.require_write_access(pin_file)
+
+    (check,) = hub_fake.auth_checks
+    assert check["repo_id"] == "someone/weights"
+    assert check["write"] is True
+    assert check.get("repo_type", "model") == "model"
+    assert not check.get("token")  # celui de la machine, jamais écrit par le code
+
+
+def test_without_a_token_nothing_is_asked_from_the_hub(tmp_path, hub_fake, monkeypatch):
+    monkeypatch.setattr(hub, "get_token", lambda: None)
+
+    with pytest.raises(hub.HubError, match="HF_TOKEN"):
+        hub.require_write_access(write_pin(tmp_path / "models.lock.json"))
+
+    assert hub_fake.auth_checks == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        http_error(HfHubHTTPError, 403),
+        http_error(HfHubHTTPError, 401),
+        http_error(RepositoryNotFoundError, 404),
+    ],
+)
+def test_a_token_that_cannot_write_is_refused_with_what_to_do(tmp_path, hub_fake, error):
+    hub_fake.write_denied = error
+
+    with pytest.raises(hub.HubError) as refused:
+        hub.require_write_access(write_pin(tmp_path / "models.lock.json"))
+
+    message = str(refused.value)
+    for text in ("someone/models", "écrire", "HF_TOKEN", "--no-publish", str(error.response.status_code)):
+        assert text in message
+
+
+def test_a_write_access_that_cannot_be_checked_is_refused_too(tmp_path, hub_fake):
+    hub_fake.write_denied = ConnectionError("réseau coupé")
+
+    with pytest.raises(hub.HubError, match="réseau coupé"):
+        hub.require_write_access(write_pin(tmp_path / "models.lock.json"))

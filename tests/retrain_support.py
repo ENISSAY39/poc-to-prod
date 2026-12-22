@@ -1,11 +1,12 @@
 """Ce qu'il faut pour lancer `tag-suggest-retrain` sur de petites données, dans un dossier temporaire.
 
-Le seam est le point d'entrée de la commande (`tag_suggest.cli.retrain.main`). Autour de lui, trois
+Le seam est le point d'entrée de la commande (`tag_suggest.cli.retrain.main`). Autour de lui, quatre
 frontières sont remplacées ou isolées, et rien ne sort de `tmp_path` :
 
 - le **Hub** : `HubFake` est un repo de poids qui garde ses révisions successives (`snapshot_download`
   sert une révision, `upload_folder` en crée une, avec la même sémantique que la vraie fonction pour
   `path_in_repo` et `delete_patterns`) ;
+- le **repo privé du dataset**, en lecture seule : `DatasetHubFake` ;
 - **`gh`** : `GhFake` remplace l'appel du sous-processus, et note ce qu'on lui demande ;
 - **Git** : le vrai `git`, dans un dépôt créé par le test (`GitRepo`) avec un dépôt « distant » nu à côté,
   sans la configuration Git de la machine (ni hook, ni signature, ni identité).
@@ -18,11 +19,16 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import os
 import subprocess
+import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
+from huggingface_hub.utils import filter_repo_objects
+from tiny_bert import save_tiny_distilbert
 
 from tag_suggest import prepare
 from tag_suggest.cli import retrain as retrain_cli
@@ -40,6 +46,7 @@ PHRASES = {
 }
 WEIGHTS_REVISION = "0123456789abcdef0123456789abcdef01234567"
 DATASET_REVISION = "fedcba9876543210fedcba9876543210fedcba98"
+NEW_DATASET_REVISION = "11112222333344445555666677778888aaaabbbb"  # publiée, pas encore épinglée
 WEIGHTS_REPO = "someone/models"
 RECENT_DATE = "2026-03-01T00:00:00+00:00"  # la date de chaque post récent de `make_posts`
 PULL_REQUEST_URL = "https://github.com/someone/project/pull/7"
@@ -104,6 +111,21 @@ def publish_same_classic(hub_fake, tmp_path: Path, dataset) -> None:
     )  # fmt: skip
 
 
+def save_quick_distilbert(directory: Path) -> None:
+    """Un DistilBERT minuscule qui apprend les titres d'ici en quelques epochs.
+
+    Celui de `tiny_bert.py`, avec des poids de départ plus grands : ceux de DistilBERT sont faits pour des
+    couches de 768 valeurs, et une si petite couche n'en apprendrait presque rien.
+    """
+    import torch
+    from transformers import DistilBertConfig, DistilBertForMaskedLM
+
+    save_tiny_distilbert(directory)
+    torch.manual_seed(0)
+    config = DistilBertConfig.from_pretrained(directory, initializer_range=0.25)
+    DistilBertForMaskedLM(config).save_pretrained(directory)
+
+
 def tree_of(directory: Path) -> dict[str, bytes]:
     """Les fichiers d'un dossier : chemin relatif (avec `/`) -> octets."""
     return {
@@ -132,6 +154,8 @@ class HubFake:
         self.downloads: list[dict] = []
         self.uploads: list[dict] = []
         self.failure: Exception | None = None  # levée par la prochaine publication
+        self.auth_checks: list[dict] = []
+        self.write_denied: Exception | None = None  # levée par la vérification du droit d'écriture
 
     def _ensure_initial(self) -> None:
         if not self.commits:
@@ -155,6 +179,11 @@ class HubFake:
                 target.write_bytes(content)
         return kwargs["local_dir"]
 
+    def auth_check(self, repo_id, **kwargs):
+        self.auth_checks.append({"repo_id": repo_id, **kwargs})
+        if self.write_denied is not None:
+            raise self.write_denied
+
     def upload_folder(self, **kwargs):
         self._ensure_initial()
         if self.failure is not None:
@@ -171,6 +200,7 @@ class HubFake:
             for path in self.tree
             if path.startswith(prefix)
             and path != ".gitattributes"
+            and path not in added  # la vraie fonction ne supprime pas ce qu'elle renvoie
             and any(fnmatch.fnmatch(path[len(prefix) :], pattern) for pattern in patterns)
         ]
         tree = {path: content for path, content in self.tree.items() if path not in deleted}
@@ -185,6 +215,44 @@ class HubFake:
         return SimpleNamespace(oid=revision)
 
 
+class DatasetHubFake:
+    """Le repo privé du dataset : pour chaque révision du Hub, les fichiers qu'elle contient."""
+
+    def __init__(self):
+        self.commits: dict[str, dict[str, bytes]] = {}
+        self.downloads: list[dict] = []
+        self.token: str | None = "hf_not_a_real_token"
+
+    def publish(self, directory: Path, revision: str) -> None:
+        self.commits[revision] = tree_of(directory)
+
+    def snapshot_download(self, **kwargs):
+        assert (kwargs["repo_id"], kwargs["repo_type"]) == ("someone/data", "dataset")
+        assert kwargs["token"] == self.token  # privé
+        self.downloads.append(kwargs)
+        files = self.commits[kwargs["revision"]]  # une révision inconnue du Hub fait échouer le test
+        patterns = {key: kwargs.get(key) for key in ("allow_patterns", "ignore_patterns")}
+        for name in filter_repo_objects(files, **patterns):
+            target = Path(kwargs["local_dir"]) / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(files[name])
+        return kwargs["local_dir"]
+
+
+def keep_temporary_folders(monkeypatch, tmp_path: Path, prefix: str) -> None:
+    """Les dossiers temporaires `prefix*` ne s'effacent pas, comme sous Windows quand un fichier y est encore
+    ouvert ; ils sont créés dans `tmp_path`."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    remove = os.rmdir
+
+    def rmdir(path, *args, **kwargs):
+        if os.path.basename(os.fspath(path)).startswith(prefix):
+            raise PermissionError(13, "fichier encore ouvert", os.fspath(path))
+        return remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", rmdir)
+
+
 # --- gh ---------------------------------------------------------------------------------------
 
 
@@ -193,7 +261,7 @@ class GhFake:
 
     def __init__(self):
         self.calls: list[dict] = []
-        self.failures: dict[str, Exception] = {}  # sous-commande ("pr", "--version") -> erreur à lever
+        self.failures: dict[str, Exception] = {}  # "pr", "repo" ou "--version" -> erreur à lever
 
     def run(self, args, *, cwd, stdin=None):
         self.calls.append({"args": list(args), "cwd": Path(cwd), "stdin": stdin})
@@ -253,6 +321,13 @@ class GitRepo:
     def branch(self) -> str:
         return self.git("branch", "--show-current").strip()
 
+    def merge(self, branch: str) -> None:
+        """Merge la PR de `branch` dans `main`, y revient et supprime la branche, comme sur GitHub."""
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "-m", "Merge the pull request", branch)
+        self.git("push", "origin", "main", f":{branch}")
+        self.git("branch", "-d", branch)
+
     def remote_branches(self) -> list[str]:
         return self.remote_git("for-each-ref", "--format=%(refname:short)", "refs/heads").split()
 
@@ -287,9 +362,11 @@ class Bench:
         write_lock(self.lock, **fields)
         self.repo.commit_all("Change the pins")
 
-    def run(self, *extra: str) -> None:
+    def run(self, *extra: str, models: Sequence[str] | None = ("classic",)) -> None:
+        """Lance la commande ; `models=None` laisse son défaut (les deux modèles)."""
         retrain_cli.main(
             [
+                *(["--models", *models] if models else []),
                 "--dataset", str(self.dataset_dir),
                 "--work-dir", str(self.work_dir),
                 "--pin-file", str(self.lock),

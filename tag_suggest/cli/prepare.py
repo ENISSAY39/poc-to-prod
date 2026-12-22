@@ -1,7 +1,8 @@
 """Prépare le dataset de réentraînement : CSV du lab 1, posts de l'API, fichier de l'enseignant si présent.
 
     tag-suggest-prepare [--teacher-csv F] [--api-cache D] [--recent-test F] [--reference DOSSIER_ARTEFACT]
-                        [--min-tag-examples N] [--exclude-tags a,b] [--output D] [--seed N]
+                        [--min-tag-examples N] [--exclude-tags a,b] [--reserve-fraction F]
+                        [--output D] [--seed N]
 
 Le dossier de référence est l'artefact publié (`tag-suggest-download` le met dans lab1/artifacts/) :
 son `test_post_ids.json` donne le test historique (ADR-0016). Le vocabulaire de tags, lui, vient des
@@ -16,6 +17,12 @@ continue sans lui et le dit ; donné avec `--teacher-csv` et absent, c'est une e
 Le test récent est le fichier figé par `tag-suggest-collect` (jamais retiré au sort ici) : ses posts sont
 absents de l'entraînement et de la validation, et leurs copies par titre normalisé en sont retirées.
 Ceux qui n'ont aucun tag du vocabulaire sont écartés du test (la commande les compte).
+
+Les posts que la collecte incrémentale a ramenés après l'instant de départ du test récent (celui de
+`state.json`, dans `--api-cache`) sont les nouveaux posts : `--reserve-fraction` d'entre eux (20 % par
+défaut) restent hors entraînement et validation, pour renouveler un jour le test récent à la main. Le
+tirage ne dépend que de l'identifiant du post ; la liste est dans `dataset.json`. Sans `state.json`,
+rien n'est réservé.
 """
 
 from __future__ import annotations
@@ -91,6 +98,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=",".join(prepare.DEFAULT_EXCLUDED_TAGS),
         help="tags exclus du vocabulaire, séparés par des virgules ; vide : aucun (défaut : %(default)s)",
     )
+    parser.add_argument(
+        "--reserve-fraction",
+        type=float,
+        default=prepare.DEFAULT_RESERVE_FRACTION,
+        help="part des nouveaux posts de l'API gardée hors entraînement et validation, entre 0 et 1 "
+        "(défaut : %(default)s)",
+    )
     parser.add_argument("--output", type=Path, default=DATASET_DIR)
     parser.add_argument("--seed", type=int, default=data.DEFAULT_SEED, help="graine du découpage")
     parser.add_argument(
@@ -115,6 +129,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
             teacher = prepare.read_teacher_csv(teacher_file)
         api = prepare.read_api_posts(args.api_cache)
+        reserve_after = prepare.read_collection_start(args.api_cache)
         recent = (
             prepare.read_recent_test(args.recent_test)
             if args.recent_test.exists()
@@ -130,6 +145,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             recent_test_ids=recent["post_id"],
             min_tag_examples=args.min_tag_examples,
             excluded_tags=[tag.strip() for tag in args.exclude_tags.split(",") if tag.strip()],
+            reserve_after=reserve_after,
+            reserve_fraction=args.reserve_fraction,
         )
     except prepare.PrepareError as error:
         raise SystemExit(f"Erreur : {error}") from None
@@ -146,6 +163,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     if dataset.excluded_tags:
         print(f"tags exclus : {', '.join(dataset.excluded_tags)}")
+    if dataset.reserved is not None:
+        print(
+            f"{dataset.reserved['count']} posts réservés ({dataset.reserved['fraction']:.0%} des nouveaux "
+            f"posts de l'API, plus récents que {dataset.reserved['after']}), hors entraînement et validation"
+        )
     print(f"train/val/test historique = {len(dataset.train)}/{len(dataset.val)}/{len(dataset.test)} posts")
     if len(dataset.recent):
         print(

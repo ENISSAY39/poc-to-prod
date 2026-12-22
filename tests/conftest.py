@@ -1,12 +1,21 @@
 """Fixtures communes aux tests de l'API : client HTTP et registre de faux suggesteurs."""
 
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from fakes import BERT_SCORES, CLASSIC_SCORES, FakeSuggester, RecordingSuggester, make_registry
 from fastapi.testclient import TestClient
-from retrain_support import VOCABULARY, Bench, GhFake, HubFake, make_posts
+from retrain_support import (
+    VOCABULARY,
+    Bench,
+    DatasetHubFake,
+    GhFake,
+    HubFake,
+    make_posts,
+    save_quick_distilbert,
+)
 
 from tag_suggest import dataset_hub, hub, memory, prepare, pullrequest
 from tag_suggest.api.app import create_app
@@ -37,9 +46,7 @@ def client(registry):
 def dataset(tmp_path):
     """Un petit dataset préparé (6 tags, un test historique et un test récent) dans `tmp_path/dataset`."""
     posts, historical, recent = make_posts()
-    prepared = prepare.prepare_dataset(
-        posts, historical, seed=5, recent_test_ids=recent, min_tag_examples=5
-    )
+    prepared = prepare.prepare_dataset(posts, historical, seed=5, recent_test_ids=recent, min_tag_examples=5)
     assert sorted(prepared.vocabulary) == sorted(VOCABULARY)
     prepare.write_dataset(prepared, tmp_path / "dataset")
     return prepared
@@ -55,8 +62,17 @@ def hub_fake(tmp_path, monkeypatch):
     fake = HubFake(tmp_path / "hub" / "published")
     monkeypatch.setattr(hub, "snapshot_download", fake.snapshot_download)
     monkeypatch.setattr(hub, "upload_folder", fake.upload_folder)
+    monkeypatch.setattr(hub, "auth_check", fake.auth_check)
     monkeypatch.setattr(dataset_hub, "upload_folder", dataset_is_not_published)
     monkeypatch.setattr(hub, "get_token", lambda: "hf_not_a_real_token")  # jamais le vrai token de la machine
+    return fake
+
+
+@pytest.fixture
+def dataset_hub_fake(monkeypatch):
+    fake = DatasetHubFake()
+    monkeypatch.setattr(dataset_hub, "snapshot_download", fake.snapshot_download)
+    monkeypatch.setattr(dataset_hub, "get_token", lambda: fake.token)
     return fake
 
 
@@ -102,6 +118,29 @@ def memory_fake(monkeypatch):
     return Probe
 
 
+@pytest.fixture(scope="session")
+def quick_distilbert(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("pretrained") / "distilbert"
+    save_quick_distilbert(directory)
+    return directory
+
+
 @pytest.fixture
-def bench(tmp_path, dataset, hub_fake, gh_fake, memory_fake, isolated_git):
+def tiny_distilbert(quick_distilbert, monkeypatch):
+    """Remplace `distilbert-base-uncased` par un modèle minuscule, entraîné pour de vrai en deux secondes."""
+    from tag_suggest.models import bert  # ici seulement : torch est long à importer
+
+    tiny = replace(
+        bert.RETRAINING_HYPERPARAMETERS,
+        pretrained=str(quick_distilbert),
+        encoder_learning_rate=3e-3,
+        head_learning_rate=3e-3,
+        batch_size=4,
+        max_epochs=8,
+    )
+    monkeypatch.setattr(bert, "RETRAINING_HYPERPARAMETERS", tiny)
+
+
+@pytest.fixture
+def bench(tmp_path, dataset, hub_fake, dataset_hub_fake, gh_fake, memory_fake, isolated_git):
     return Bench(tmp_path)

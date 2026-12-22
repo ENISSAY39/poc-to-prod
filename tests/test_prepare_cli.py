@@ -285,6 +285,67 @@ def test_preparing_again_after_a_new_collection_does_not_change_the_recent_test(
     assert {9200, 9204} <= set(pd.concat([second.train, second.val])["post_id"])
 
 
+def write_incremental_cache(sources, new_count, anchor="2024-05-06T07:08:09+00:00"):
+    """Le cache d'une collecte incrémentale : l'état (instant de départ) et des pages `i:` plus récentes."""
+    write_api_sources(sources, [*RECENT, api_post(9100, "An api title for training", ["java"])], RECENT)
+    (sources["cache"] / "state.json").write_text(
+        json.dumps({"anchor": anchor, "backoff_until": None}) + "\n", encoding="utf-8"
+    )
+    newer = "2024-06-01T00:00:00Z"
+    posts = [api_post(9200 + i, f"A newer api title {i}", ["python"], newer) for i in range(new_count)]
+    lines = "".join(json.dumps({"request": f"i:{i}", "posts": [post]}) + "\n" for i, post in enumerate(posts))
+    with (sources["cache"] / "pages.jsonl").open("ab") as file:
+        file.write(lines.encode("utf-8"))
+
+
+def test_the_new_posts_of_the_incremental_collection_are_read_without_any_option(sources):
+    write_incremental_cache(sources, 5)
+
+    dataset = run(sources, "--reserve-fraction", "0")
+
+    assert {9200, 9204} <= set(pd.concat([dataset.train, dataset.val])["post_id"])
+    assert dataset.reserved["count"] == 0
+
+
+def test_a_fifth_of_the_new_posts_is_reserved_by_default_and_the_command_says_so(sources, capsys):
+    write_incremental_cache(sources, 200)
+
+    dataset = run(sources)
+
+    assert dataset.reserved["fraction"] == 0.2 and dataset.reserved["after"] == "2024-05-06T07:08:09Z"
+    reserved = set(dataset.reserved["post_ids"])
+    assert 20 <= len(reserved) <= 60 and reserved <= set(range(9200, 9400))
+    everything = pd.concat([dataset.train, dataset.val, dataset.test, dataset.recent])
+    assert not reserved & set(everything["post_id"])
+    assert f"{len(reserved)} posts réservés" in capsys.readouterr().out
+
+
+def test_the_reserved_fraction_is_an_option(sources):
+    write_incremental_cache(sources, 20)
+
+    everything = run(sources, "--reserve-fraction", "1")
+
+    assert sorted(everything.reserved["post_ids"]) == list(range(9200, 9220))
+    assert sorted(everything.recent["post_id"]) == [9001, 9002]  # le test récent figé ne change pas
+
+
+def test_without_a_collection_state_nothing_is_reserved(sources, capsys):
+    write_api_sources(sources, [*RECENT, api_post(9100, "An api title for training", ["java"])], RECENT)
+
+    dataset = run(sources)
+
+    assert dataset.reserved is None
+    assert "réservés" not in capsys.readouterr().out
+
+
+def test_an_unreadable_collection_state_stops_the_preparation(sources):
+    write_incremental_cache(sources, 3)
+    (sources["cache"] / "state.json").write_text("{", encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="state.json"):
+        run(sources)
+
+
 def test_preparing_does_not_import_the_models():
     code = (
         "import sys\n"
