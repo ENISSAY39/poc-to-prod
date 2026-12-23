@@ -22,6 +22,19 @@ Comment lire les tableaux :
 - Les lignes « tags du modèle remplacé » ne comptent que les tags que l'ancien modèle connaissait ;
   elles sont informatives et n'entrent pas dans la décision.
 
+## 2026-12-22 22:27, DistilBERT : premier modèle, sans prédécesseur
+
+- Raison : pas de prédécesseur : le seuil de F1 ne s'applique pas; pic mémoire 162 Mo (limite 180 Mo)
+- Premier modèle, sans prédécesseur : comparé au modèle classique (celui déjà publié)
+- Vocabulaire : 1790 tags
+- Pic mémoire : 162 Mo
+- Révision publiée : `fe04c1bab5bd0eaffe907c10500f036fc3d4f1cd`
+
+| F1 micro | Posts | Modèle classique (référence) | Nouveau | Écart |
+|---|--:|--:|--:|--:|
+| Test historique | 386 | 0.4917 | 0.4848 | -0.0068 |
+| Test récent | 1904 | 0.4107 | 0.4213 | +0.0106 |
+
 ## 2026-12-20 17:59, modèle classique : accepté
 
 - Raison : F1 micro récent +0.2730; F1 micro historique +0.1046 (perte permise : 0.01); pic mémoire 247 Mo (limite 300 Mo)
