@@ -4,7 +4,7 @@ This document covers the monthly retraining from end to end: the GitHub Actions 
 
 The retraining runs **by itself in GitHub Actions**, once a month or by hand. It collects the new Stack Overflow questions, retrains **both models** (TF-IDF and a DistilBERT served as int8 ONNX) and proposes those that beat the published ones in **a single pull request to `main`**. A first DistilBERT has no published predecessor to beat: it is proposed if it fits in memory, and judged by hand at the merge. The workflow never merges: the merge, done by hand, deploys.
 
-**Status**: the workflow is set up but has not run yet (the first scheduled run is pending); no DistilBERT has been published, and Render serves the classic model only.
+**Status**: the workflow ran by hand twice on 2026-12-22: a run with `models=classic` (publication on, the classic model refused, nothing published), then a run with `models=bert` alone (2 h 21 min). The duration of a run with both models has not been measured yet. The retraining of the classic model on 2026-12-20 was done locally with the command, before the workflow existed (pull request #39). The `bert` run proposed a first DistilBERT (int8 ONNX, 1,790 tags), accepted without predecessor (`acceptance.decide_first`), published and pinned by pull request #43 (weights `fe04c1ba`). Render serves both models ([`ci-cd.md`](ci-cd.md#render-settings)). The first scheduled run is on 2027-01-01.
 
 ## Overview
 
@@ -229,7 +229,7 @@ It still publishes the collection state and the dataset to the private repo; onl
 2. Click "Approve workflows to run", wait for the CI, and **merge it**. The merge to `main` runs the CI and then the Deploy workflow, which builds the image with the weights of the new pinned revision and deploys it on Render ([`ci-cd.md`](ci-cd.md)). Nothing else is needed.
 3. **Closing** the pull request instead leaves production as it is. Its weights stay on the head of the weights repo but are never pinned, and the next publication starts again from the pinned revision.
 
-The merge changes the deployed weights, not the served models: those are set by `TAG_SUGGEST_MODELS` on Render. After the merge of a first DistilBERT, switch it to `classic,bert` ([`ci-cd.md`](ci-cd.md#render-settings)).
+The merge changes the deployed weights, not the served models: those are set by `TAG_SUGGEST_MODELS` on Render, now `classic,bert` ([`ci-cd.md`](ci-cd.md#render-settings)). A merged DistilBERT is served at the next deploy; to stop serving it, set the variable back to `classic`, in the Render dashboard first, then in `render.yaml` on `main`, since at the next Blueprint sync, the value in `render.yaml` replaces the one in the dashboard ([`ci-cd.md`](ci-cd.md#render-settings)).
 
 **Rolling back**: revert the merge on GitHub ("Revert" button, or `git revert -m 1 <merge commit>`). The previous revision is pinned again in `models.lock.json`, and the same CI and Deploy workflow redeploy it. The old weights stay on the Hub (every publication is a commit of the weights repo), so nothing has to be rebuilt. The revert also removes the lines of that retraining from `metrics-history.jsonl` and from `docs/historique-modeles.md`, since both are part of the pull request.
 

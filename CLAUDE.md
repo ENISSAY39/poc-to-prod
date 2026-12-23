@@ -37,7 +37,7 @@ Spécification complète : `lab1/task`. EDA : `lab1/eda.ipynb`.
 
 ### Image Docker
 
-Une seule image (`Dockerfile`, config dans `docker/` : Nginx sur 7860, FastAPI, Streamlit, supervisord, UID 1000). Build nominal : `docker build -t tag-suggest .` (poids de la révision de `models.lock.json`, qui doit être épinglée). Vérification locale uniquement : `--build-arg ARTIFACTS_SOURCE=local --build-context artifacts=lab1/artifacts` (le dossier est sur le disque, pas dans Git : `tag-suggest-download` ou `tag-suggest-train` d'abord). Test de fumée : `scripts/smoke_test.sh [image]` (bash). L'image contient torch (dépendance du projet), mais l'API ne le charge pas pour un artefact `bert-onnx`. Détails dans `docs/serving.md`.
+Une seule image (`Dockerfile`, config dans `docker/` : Nginx sur 7860, FastAPI, Streamlit, supervisord, UID 1000). Build nominal : `docker build -t tag-suggest .` (poids de la révision de `models.lock.json`, qui doit être épinglée). Vérification locale uniquement : `--build-arg ARTIFACTS_SOURCE=local --build-context artifacts=lab1/artifacts` (le dossier est sur le disque, pas dans Git : `tag-suggest-download` ou `tag-suggest-train` d'abord). Test de fumée : `scripts/smoke_test.sh [image]` (bash). L'image contient torch (dépendance du projet), mais l'API ne le charge pas pour un artefact `bert-onnx`. Réglages mémoire dans le `Dockerfile` et `docker/supervisord.conf`, détails dans `docs/serving.md`.
 
 ### CI
 
@@ -49,7 +49,7 @@ Une seule image (`Dockerfile`, config dans `docker/` : Nginx sur 7860, FastAPI, 
 
 ### Déploiement
 
-Render, offre gratuite (ADR-0014, remplace ADR-0009). Aujourd'hui le modèle classique seul (`TAG_SUGGEST_MODELS=classic` dans `render.yaml`) ; passer à `classic,bert` seulement après le merge d'une PR qui publie un DistilBERT ONNX (ADR-0018) : le `bert/` épinglé est encore l'ancien `bert-base` torch, qui ne tient pas dans 512 Mo. `.github/workflows/deploy.yml` (après une CI verte sur `main`, ou à la main) pousse l'image sur GHCR (`ghcr.io/enissay39/tag-suggest`), déclenche le deploy hook avec `imgURL`, attend `live` puis vérifie `/api/health`. Réglages du service dans `render.yaml` ; secrets `RENDER_DEPLOY_HOOK`, `RENDER_API_KEY`, variables `RENDER_SERVICE_ID`, `RENDER_URL`. Détails dans `docs/ci-cd.md`.
+Render, offre gratuite (ADR-0014, remplace ADR-0009). Les deux modèles sont servis (`TAG_SUGGEST_MODELS=classic,bert` dans `render.yaml`, appliqué par l'Auto Sync du Blueprint au merge sur `main`) : le `bert/` épinglé est le DistilBERT ONNX int8 de la PR #43 (ADR-0018) ; l'ancien `bert-base` torch ne tenait pas dans 512 Mo. Piège : à la prochaine synchronisation du Blueprint, la valeur de `render.yaml` remplace celle du tableau de bord. Retour arrière : `TAG_SUGGEST_MODELS=classic` dans le tableau de bord Render, puis dans `render.yaml` sur `main`. `.github/workflows/deploy.yml` (après une CI verte sur `main`, ou à la main) pousse l'image sur GHCR (`ghcr.io/enissay39/tag-suggest`), déclenche le deploy hook avec `imgURL`, attend `live` puis vérifie `/api/health` et la révision du seul classique (contrôler `bert` dans `/api/models` à la main). Réglages du service dans `render.yaml` ; secrets `RENDER_DEPLOY_HOOK`, `RENDER_API_KEY`, variables `RENDER_SERVICE_ID`, `RENDER_URL`. Détails dans `docs/ci-cd.md`.
 
 ## Commits
 

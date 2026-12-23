@@ -106,7 +106,7 @@ Tests: `tests/test_ui_client.py` (HTTP client with `httpx.MockTransport`, CSV me
 
 ## Docker
 
-A single image (`Dockerfile` at the root, ADR-0010) runs the whole service on port **7860**: Nginx sends `/` to Streamlit and `/api/` to FastAPI (path forwarded unchanged), supervisord starts and restarts Nginx, uvicorn (`127.0.0.1:8000`) and Streamlit (`127.0.0.1:8501`), and everything runs as UID 1000 (`user`). The configuration is in `docker/` (`nginx.conf`, `supervisord.conf`, `entrypoint.sh`). Dependencies come from `uv sync --frozen --no-dev` (CPU torch, plus `onnxruntime` and `tokenizers` for DistilBERT), and the weights of both models are baked into the image under `/opt/artifacts` (`TAG_SUGGEST_ARTIFACTS_DIR`), so the container does not need the Hub to start (`HF_HUB_OFFLINE=1`).
+A single image (`Dockerfile` at the root, ADR-0010) runs the whole service on port **7860**: Nginx sends `/` to Streamlit and `/api/` to FastAPI (path forwarded unchanged), supervisord starts and restarts Nginx, uvicorn (`127.0.0.1:8000`) and Streamlit (`127.0.0.1:8501`), and everything runs as UID 1000 (`user`). The configuration is in `docker/` (`nginx.conf`, `supervisord.conf`, `entrypoint.sh`). Dependencies come from `uv sync --frozen --no-dev` (CPU torch, plus `onnxruntime` and `tokenizers` for DistilBERT), and the weights of both models are baked into the image under `/opt/artifacts` (`TAG_SUGGEST_ARTIFACTS_DIR`), so the container does not need the Hub to start (`HF_HUB_OFFLINE=1`). For the fraction of CPU of the free Render plan, the image sets `MALLOC_ARENA_MAX=2` and `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS` to 1 (fewer threads and malloc arenas: a few MiB saved, API threads from 62 to 24), and Streamlit runs with `--server.fileWatcherType=none` (frozen image, nothing to watch).
 
 ```bash
 # Nominal build: weights of the revision pinned in models.lock.json, downloaded from the Hub
@@ -115,7 +115,7 @@ docker build -t tag-suggest .
 docker run --rm -p 7860:7860 tag-suggest     # http://localhost:7860 (UI), http://localhost:7860/api/docs
 ```
 
-The weights are downloaded in their own layer, which only depends on `models.lock.json`: changing the code or `uv.lock` does not download them again (today the `bert/` folder is still the lab 1 `bert-base`, 438 MB; a DistilBERT ONNX is about 66 MB). The build fails with "aucune révision épinglée" while `revision` is `null` in `models.lock.json` ([`models.md`](models.md#weights-on-the-hub)).
+The weights are downloaded in their own layer, which only depends on `models.lock.json`: changing the code or `uv.lock` does not download them again (the `bert/` folder is a DistilBERT ONNX of about 66 MB since pull request #43; the lab 1 `bert-base` weighed 438 MB). The build fails with "aucune révision épinglée" while `revision` is `null` in `models.lock.json` ([`models.md`](models.md#weights-on-the-hub)).
 
 **Local build, for local verification only.** To test the image with local artifacts instead of those of the Hub, pass them as the named build context `artifacts`. The folder is not tracked by Git (ADR-0016) but read from the disk, so it must hold the real weights first (`uv run tag-suggest-download` or `uv run tag-suggest-train`). Never use this image to deploy: its weights are not tied to a pinned revision (the API reports `local`).
 

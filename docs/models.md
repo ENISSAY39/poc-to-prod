@@ -51,7 +51,7 @@ The retrained DistilBERT is then exported to **ONNX, quantized to int8** (`model
 
 The metrics of a `bert-onnx` artifact are those of the ONNX model, read back as in production, not those of the torch model it comes from. The old torch `bert` artifact still loads.
 
-**Status**: no DistilBERT has been published yet. The `bert/` folder of the weights repo is still the lab 1 `bert-base-uncased` (torch, 50 tags). The first DistilBERT will come from a run of the retraining workflow ([`retraining.md`](retraining.md)).
+**Status**: a first DistilBERT (`bert-onnx`, 1,790 tags) came from the retraining workflow on 2026-12-22, was published and pinned by pull request #43 (weights `fe04c1ba`), and is served on Render next to the classic model. The lab 1 `bert-base-uncased` (torch, 50 tags) stays in the history of the weights repo ([`retraining.md`](retraining.md)).
 
 ## Results
 

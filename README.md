@@ -14,11 +14,11 @@ Given the **title** of a Stack Overflow question, the service suggests the **3 m
 | | Model | Kind |
 |---|---|---|
 | Classic | TF-IDF (words + character n-grams) + one-vs-rest logistic regression | machine learning |
-| BERT | Fine-tuned transformer with a multi-label head: `bert-base-uncased` in the lab; `distilbert-base-uncased` in the retraining, to be served as int8 ONNX once a first one is published and merged | deep learning |
+| BERT | Fine-tuned transformer with a multi-label head: `bert-base-uncased` in the lab; `distilbert-base-uncased` in the retraining, served as int8 ONNX | deep learning |
 
-The models are **set to be retrained every month, automatically** (first scheduled run pending): a GitHub Actions workflow collects new questions from the Stack Exchange API, retrains both models, and opens a pull request with those that beat the published ones. A first DistilBERT has no predecessor to beat: it is judged by hand, at the merge. Merging the pull request deploys the new weights; nothing is merged automatically.
+The models are **retrained every month, automatically** (first run by hand on 2026-12-22, first scheduled run on 2027-01-01): a GitHub Actions workflow collects new questions from the Stack Exchange API, retrains both models, and opens a pull request with those that beat the published ones. A first DistilBERT has no predecessor to beat: it is judged by hand, at the merge. Merging the pull request deploys the new weights; nothing is merged automatically.
 
-Render serves the classic model only for now. BERT will be served too once a first DistilBERT has been published and merged (see [`docs/ci-cd.md`](docs/ci-cd.md)).
+Render serves both models: the classic model and the DistilBERT published on 2026-12-22 (see [`docs/ci-cd.md`](docs/ci-cd.md)).
 
 ### Results
 
@@ -50,7 +50,7 @@ flowchart LR
         NG["Nginx"] -->|"/"| UI["Streamlit interface"]
         NG -->|"/api/"| API["FastAPI"]
         UI -->|"HTTP"| API
-        API --> M["Served models<br/>classic (TF-IDF): classic only for now<br/>bert (DistilBERT ONNX): not served yet"]
+        API --> M["Served models<br/>classic (TF-IDF)<br/>bert (DistilBERT, int8 ONNX)"]
     end
 
     HW[("HF Hub, public weights repo<br/>tag-suggest-models")] -->|"pinned revision<br/>at image build"| M

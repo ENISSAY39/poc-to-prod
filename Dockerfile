@@ -30,8 +30,8 @@ RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
 
 
 # --- Poids : ne change que si models.lock.json change ------------------------------------------
-# Étape indépendante de `venv` : une mise à jour de uv.lock ne doit pas retélécharger BERT
-# (438 Mo). Le script ne dépend que de huggingface_hub, installé ici avec pip.
+# Étape indépendante de `venv` : une mise à jour de uv.lock ne doit pas retélécharger
+# les poids. Le script ne dépend que de huggingface_hub, installé ici avec pip.
 FROM ${PYTHON_IMAGE} AS weights-hub
 RUN pip install --no-cache-dir "huggingface_hub>=2.4"
 COPY models.lock.json docker/download_weights.py /tmp/weights/
@@ -63,6 +63,12 @@ ENV HOME=/home/user \
     HF_HUB_OFFLINE=1 \
     TAG_SUGGEST_ARTIFACTS_DIR=/opt/artifacts \
     TAG_SUGGEST_API_URL=http://127.0.0.1:8000
+
+# Fraction de CPU sur Render gratuit : moins de fils et d'arènes malloc (mesuré : quelques Mio, fils de l'API 62 -> 24).
+ENV MALLOC_ARENA_MAX=2 \
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1
 
 WORKDIR /app
 
