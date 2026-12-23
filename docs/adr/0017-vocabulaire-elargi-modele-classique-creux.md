@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: amended by ADR-0018
 ---
 
 # Vocabulaire élargi : tous les tags assez fréquents, modèle classique à coefficients creux
@@ -40,4 +40,4 @@ Seuils 50 et 100 : la préparation s'arrête, des posts du test historique n'aya
 
 ## Consequences
 
-Le vocabulaire grandit avec les données, la mémoire aussi : au seuil 10, la marge sous 300 Mo est d'environ 50 Mo. Un modèle qui la dépasse est refusé ; il faut alors relever le seuil et préparer à nouveau. Le F1 macro est une moyenne sur tout le vocabulaire : il ne se compare pas entre deux vocabulaires. `model.joblib` contient un classifieur de `tag_suggest` : le code doit être déployé avant le nouvel artefact, donc la branche est mergée dans `main` avant le premier réentraînement. Le dataset doit être préparé puis republié (`tag-suggest-dataset publish --pin`). `tag-suggest-train --model bert --dataset` entraînerait BERT sur ce grand vocabulaire : ce n'est ni mesuré ni nécessaire, BERT n'étant pas servi. La spécification du lab 1 (`lab1/task`, les K = 50 tags les plus fréquents, K paramétrable) reste respectée par `tag-suggest-train` sur le CSV du lab ; le réentraînement s'en écarte.
+Le vocabulaire grandit avec les données, la mémoire aussi : au seuil 10, la marge sous 300 Mo est d'environ 50 Mo. Un modèle qui la dépasse est refusé ; il faut alors relever le seuil et préparer à nouveau. Le F1 macro est une moyenne sur tout le vocabulaire : il ne se compare pas entre deux vocabulaires. `model.joblib` contient un classifieur de `tag_suggest` : le code doit être déployé avant le nouvel artefact, donc la branche est mergée dans `main` avant le premier réentraînement. Le dataset doit être préparé puis republié (`tag-suggest-dataset publish --pin`). `tag-suggest-train --model bert --dataset` entraînerait BERT sur ce grand vocabulaire : ce n'est ni mesuré ni nécessaire, BERT n'étant pas servi. _Amendé par l'ADR-0018 : c'est désormais le cas, avec un DistilBERT sur tout le vocabulaire du dataset, servi en ONNX int8 et réentraîné avec le modèle classique ; la limite de 300 Mo reste celle du modèle classique seul, BERT a la sienne (180 Mo)._ La spécification du lab 1 (`lab1/task`, les K = 50 tags les plus fréquents, K paramétrable) reste respectée par `tag-suggest-train` sur le CSV du lab ; le réentraînement s'en écarte.

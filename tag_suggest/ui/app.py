@@ -25,7 +25,10 @@ from tag_suggest.ui.mode import (
 )
 from tag_suggest.ui.results import merge_batch_results, metrics_caption, metrics_table
 
-MODEL_LABELS = {"classic": "Classique (TF-IDF + régression logistique)", "bert": "BERT (fine-tuné)"}
+MODEL_LABELS = {
+    "classic": "Classique (TF-IDF + régression logistique)",
+    "bert": "DistilBERT (fine-tuné, ONNX int8)",
+}
 SAMPLE_PATH = Path(__file__).parent / "sample_titles.csv"
 MODE_KEY = "developer_mode"
 # L'application ne sert pas les fichiers du repo (et l'image n'a pas `docs/`) : lien vers GitHub.

@@ -44,8 +44,8 @@ Le suggesteur de référence, fondé sur des représentations de mots sans pré-
 _Avoid_: baseline (comme nom propre), modèle simple
 
 **Modèle BERT**:
-Le suggesteur fondé sur un BERT pré-entraîné, fine-tuné sur les posts.
-_Avoid_: modèle avancé, transformer
+Le suggesteur fondé sur un BERT pré-entraîné, fine-tuné sur les posts. Au lab 1, un `bert-base` sur 50 tags ; au réentraînement, un DistilBERT sur tout le vocabulaire, servi en ONNX int8.
+_Avoid_: modèle avancé, transformer, modèle ONNX
 
 **Artefact**:
 Un modèle entraîné et figé, avec son vocabulaire de tags et sa provenance : la forme sous laquelle un modèle est servi.
@@ -60,8 +60,20 @@ Un objet qui, pour une liste de titres, produit une suggestion par titre. Le mod
 _Avoid_: prédicteur, moteur
 
 **Réentraînement**:
-L'entraînement d'un nouveau modèle classique sur des données plus nombreuses ou plus récentes, comparé au modèle publié avant de le remplacer. Il se lance à la main, jamais depuis l'interface ; si le modèle est accepté, la commande le publie, épingle sa révision et ouvre une pull request dont le merge déploie. Le modèle BERT n'est pas réentraîné : il n'est pas servi en production.
+L'entraînement de nouveaux modèles, classique et BERT, sur des données plus nombreuses ou plus récentes, chacun comparé à son prédécesseur avant de le remplacer. Il tourne chaque mois, ou à la main, dans le cloud, jamais depuis l'interface ; les modèles acceptés arrivent dans une seule PR de réentraînement, dont le merge, fait à la main, déploie.
 _Avoid_: mise à jour du modèle, retraining
+
+**Exécution**:
+Un passage du réentraînement, mensuel ou lancé à la main : collecte, publication des données, puis entraînement, décision et, si un modèle est accepté, PR de réentraînement. Les données sont publiées à chaque exécution, même quand tout est refusé.
+_Avoid_: run, job, lancement
+
+**Essai**:
+Une exécution, ou un réentraînement lancé en local, qui entraîne et compare sans publier de poids ni proposer de PR. Dans le workflow, les données sont quand même publiées ; en local, rien ne l'est.
+_Avoid_: dry run, test
+
+**PR de réentraînement**:
+La pull request vers `main` qui propose les modèles acceptés d'une exécution, sur une branche `retrain/…`. Tant qu'elle est ouverte, les exécutions suivantes publient les données mais n'entraînent rien.
+_Avoid_: PR automatique
 
 **Dataset**:
 Les posts préparés pour le réentraînement : entraînement, validation, test historique et test récent, restreints au vocabulaire de tags tiré de son entraînement, sans doublon. Sa révision est une empreinte de son contenu, notée dans le manifeste des artefacts entraînés dessus ; il est publié dans un dataset privé du HF Hub, dont le commit épinglé dans `models.lock.json` désigne les fichiers à télécharger.
@@ -71,24 +83,44 @@ _Avoid_: corpus, jeu de données
 Le test set figé du premier entraînement. Il permet de comparer un nouveau modèle à tous les précédents.
 _Avoid_: ancien test
 
+**Réserve**:
+Une part des nouveaux posts de l'API (20 % par défaut), tenue hors de l'entraînement, de la validation et du vocabulaire, pour renouveler un jour le test récent à la main. Un post réservé le reste quand d'autres arrivent.
+_Avoid_: holdout, posts mis de côté
+
 **Test récent**:
 Un test set figé d'environ 2 000 posts des 12 derniers mois, issus de l'API Stack Exchange et tirés une seule fois, quels que soient leurs tags. Il mesure un modèle sur les questions d'aujourd'hui ; un post sans aucun tag du vocabulaire n'y est pas noté.
 _Avoid_: nouveau test
 
 **Seuil d'acceptation**:
-La condition qu'un nouveau modèle doit remplir pour être publié à la place du modèle en cours. Sans rapport avec le seuil de score d'une suggestion.
+La condition qu'un nouveau modèle doit remplir pour être publié à la place de son prédécesseur : mieux sur le test récent, presque aussi bien sur le test historique, et sous sa limite mémoire. Chaque modèle y est jugé seul. Sans rapport avec le seuil de score d'une suggestion.
 _Avoid_: quality gate, seuil
+
+**Limite mémoire**:
+Le pic de mémoire qu'un modèle seul ne doit pas dépasser pour être accepté, une par modèle, mesuré dans un processus neuf qui traite 1 000 titres. Ensemble, les limites doivent garder le service, avec les deux modèles, sous la mémoire de l'hébergement gratuit.
+_Avoid_: plafond mémoire, budget mémoire
 
 **Fiche du modèle**:
 Le `README.md` du repo des poids sur le HF Hub : les métriques du modèle sur les deux test sets, la date et la révision de ses données, l'historique des réentraînements. Elle est générée à chaque publication, d'après l'historique des métriques, dans le même commit que les poids.
 _Avoid_: model card (sauf pour parler du Hub), documentation
 
 **Modèle publié**:
-Le modèle classique de la révision épinglée dans `models.lock.json`, celui qu'un nouveau modèle doit battre (le BERT publié n'est pas concerné, voir **Réentraînement**). Il est réévalué sur les deux test sets avant chaque comparaison, ses métriques publiées ne sont pas reprises telles quelles.
+Un modèle de la révision épinglée dans `models.lock.json`. Il est réévalué sur les deux test sets avant chaque comparaison, ses métriques publiées ne sont pas reprises telles quelles.
 _Avoid_: ancien modèle, modèle de production
 
+**Prédécesseur**:
+Le modèle publié du même type qu'un nouveau modèle, celui qu'il doit battre. Le `bert-base` du lab 1 n'est pas le prédécesseur d'un DistilBERT.
+_Avoid_: ancien modèle, baseline
+
+**Premier modèle**:
+Un nouveau modèle sans prédécesseur. Aucun seuil de F1 ne s'applique : il est accepté s'il tient sous sa limite mémoire et qu'un test récent existe ; il est montré face au modèle classique et jugé au merge de la PR de réentraînement.
+_Avoid_: modèle initial
+
+**Révision publiée**:
+La révision du repo des poids créée par une exécution : la révision épinglée, où seuls les modèles acceptés sont remplacés. Les poids d'une PR de réentraînement fermée sans merge n'y reviennent jamais.
+_Avoid_: dernière révision, tête du repo
+
 **Historique des métriques**:
-La liste, versionnée dans le repo (`metrics-history.jsonl`), des métriques de chaque modèle réentraîné, accepté ou refusé : une ligne JSON par modèle et par réentraînement, complétée en ajout seulement.
+La liste, versionnée dans le repo (`metrics-history.jsonl`), des métriques des modèles réentraînés : une ligne JSON par modèle et par exécution qui publie, complétée en ajout seulement. Un modèle refusé n'y figure qu'à côté d'un modèle accepté, dans la même PR de réentraînement ; une exécution où tout est refusé n'écrit rien.
 _Avoid_: log, journal
 
 **Manifeste**:
